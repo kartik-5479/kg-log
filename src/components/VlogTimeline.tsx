@@ -71,6 +71,13 @@ export default function VlogTimeline({
 
   const requestNotifications = async () => {
     if (typeof window === "undefined" || !("Notification" in window)) return;
+    if (Notification.permission === "granted") {
+      new Notification("K&G Log Alerts Active", {
+        body: "You're already set up to receive alerts when a new clip is posted!",
+        icon: "/logo.png",
+      });
+      return;
+    }
     const perm = await Notification.requestPermission();
     setNotifPermission(perm);
     if (perm === "granted") {
@@ -187,7 +194,6 @@ export default function VlogTimeline({
             }
           }
 
-          // Check if clip belongs to currently viewed date and append with signed URL
           const clipDate = new Date(newClip.recorded_at);
           const clipDateStr = `${clipDate.getFullYear()}-${String(
             clipDate.getMonth() + 1
@@ -245,7 +251,6 @@ export default function VlogTimeline({
       nextReactions[myKey] = emoji;
     }
 
-    // Optimistic UI update
     setVlogs((prev) =>
       prev.map((v) => (v.id === item.id ? { ...v, reactions: nextReactions } : v))
     );
@@ -337,7 +342,7 @@ export default function VlogTimeline({
 
       {/* Date Picker, Alert Bell & 24-Hour Grid */}
       <div className="rounded-3xl border border-white/10 bg-[#141318] p-4 shadow-xl space-y-4">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="flex items-center gap-2 rounded-xl border border-white/10 bg-[#1C1B22] px-3 py-2 text-xs text-zinc-200 cursor-pointer">
             <Calendar className="h-3.5 w-3.5 text-violet-400" />
             <input
@@ -349,15 +354,37 @@ export default function VlogTimeline({
           </label>
 
           <div className="flex items-center gap-2">
-            {notifPermission === "default" && (
+            {notifPermission !== "unsupported" && (
               <button
                 type="button"
                 onClick={requestNotifications}
-                title="Enable browser alerts"
-                className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#1C1B22] px-2.5 py-2 text-xs text-zinc-300 hover:bg-white/10 transition cursor-pointer"
+                title={
+                  notifPermission === "granted"
+                    ? "Browser alerts are active"
+                    : notifPermission === "denied"
+                    ? "Notifications blocked in browser settings"
+                    : "Enable browser alerts"
+                }
+                className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs transition cursor-pointer ${
+                  notifPermission === "granted"
+                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                    : notifPermission === "denied"
+                    ? "border-red-500/30 bg-red-500/10 text-red-300"
+                    : "border-white/10 bg-[#1C1B22] text-zinc-300 hover:bg-white/10"
+                }`}
               >
-                <Bell className="h-3.5 w-3.5 text-violet-400" />
-                <span className="hidden sm:inline">Alerts</span>
+                {notifPermission === "granted" ? (
+                  <BellRing className="h-3.5 w-3.5 text-emerald-400" />
+                ) : (
+                  <Bell className="h-3.5 w-3.5 text-violet-400" />
+                )}
+                <span>
+                  {notifPermission === "granted"
+                    ? "Alerts On"
+                    : notifPermission === "denied"
+                    ? "Blocked"
+                    : "Alerts"}
+                </span>
               </button>
             )}
 
@@ -654,7 +681,7 @@ export default function VlogTimeline({
                 aria-label="Next clip"
                 className="absolute inset-y-16 right-0 w-1/3 flex items-center justify-end pr-2 text-white/40 hover:text-white cursor-pointer"
               >
-                <ChevronRight className="h-6 w-6" />}
+                <ChevronRight className="h-6 w-6" />
               </button>
 
               {vlogs[storyIndex].caption && (
