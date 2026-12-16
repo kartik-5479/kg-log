@@ -15,6 +15,7 @@ import {
   Send,
   Camera,
   ChevronDown,
+  Download,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 
@@ -62,10 +63,11 @@ export default function VlogTimeline({
 
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
 
-  // Story Recap, Deletion & Comment Sheet State
+  // Story Recap, Deletion, Download & Comment Sheet State
   const [storyOpen, setStoryOpen] = useState(false);
   const [storyIndex, setStoryIndex] = useState(0);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [activeCommentVlogId, setActiveCommentVlogId] = useState<string | null>(
     null
   );
@@ -351,6 +353,41 @@ export default function VlogTimeline({
     ).padStart(2, "0")}`;
   };
 
+  const handleDownload = async (e: React.MouseEvent, item: VlogItem) => {
+    e.stopPropagation();
+    if (!item.signedUrl || downloadingId) return;
+
+    setDownloadingId(item.id);
+    try {
+      const res = await fetch(item.signedUrl);
+      if (!res.ok) throw new Error("Failed to fetch video");
+
+      const blob = await res.blob();
+      const ext =
+        blob.type.includes("mp4") || item.video_path.endsWith(".mp4")
+          ? "mp4"
+          : "webm";
+      const senderSlug = getSenderProfile(item.user_email)
+        .name.toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-");
+      const safeTime = formatExactTime(item.recorded_at).replace(":", "-");
+      const filename = `kg-log-${senderSlug}-${selectedDate}-${safeTime}.${ext}`;
+
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    } catch {
+      window.open(item.signedUrl, "_blank", "noopener,noreferrer");
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   const formatSlotHour = (iso: string) => {
     const d = new Date(iso);
     return `${String(d.getHours()).padStart(2, "0")}:00`;
@@ -569,7 +606,7 @@ export default function VlogTimeline({
                   {/* Light Vignette so Video Preview Stays Clear & Text Stays Readable */}
                   <div className="pointer-events-none absolute inset-0 bg-linear-to-b from-black/35 via-transparent to-black/40" />
 
-                  {/* Top-Left Sender Avatar + Name & Top-Right Delete */}
+                  {/* Top-Left Sender Avatar + Name & Top-Right Download / Delete */}
                   <div className="absolute top-3.5 left-3.5 right-3.5 flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <span
@@ -582,17 +619,36 @@ export default function VlogTimeline({
                       </span>
                     </div>
 
-                    {isOwner && (
-                      <button
-                        type="button"
-                        disabled={deletingId === item.id}
-                        onClick={(e) => handleDelete(e, item)}
-                        aria-label="Delete clip"
-                        className="rounded-full bg-black/45 p-1.5 text-zinc-200 hover:bg-red-500/80 hover:text-white transition cursor-pointer disabled:opacity-40 backdrop-blur-xs"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
+                    <div className="flex items-center gap-1.5">
+                      {item.signedUrl && (
+                        <button
+                          type="button"
+                          disabled={downloadingId === item.id}
+                          onClick={(e) => handleDownload(e, item)}
+                          aria-label="Download clip"
+                          title="Download clip"
+                          className="rounded-full bg-black/45 p-1.5 text-zinc-200 hover:bg-[#5B8DEF]/80 hover:text-white transition cursor-pointer disabled:opacity-40 backdrop-blur-xs"
+                        >
+                          {downloadingId === item.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      )}
+
+                      {isOwner && (
+                        <button
+                          type="button"
+                          disabled={deletingId === item.id}
+                          onClick={(e) => handleDelete(e, item)}
+                          aria-label="Delete clip"
+                          className="rounded-full bg-black/45 p-1.5 text-zinc-200 hover:bg-red-500/80 hover:text-white transition cursor-pointer disabled:opacity-40 backdrop-blur-xs"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {/* Center Exact Timestamp & Caption Overlay */}
@@ -822,14 +878,33 @@ export default function VlogTimeline({
                 );
               })()}
 
-              <button
-                type="button"
-                onClick={() => setStoryOpen(false)}
-                aria-label="Close story recap"
-                className="rounded-full bg-black/50 p-2 text-white backdrop-blur-md hover:bg-black/70 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                {vlogs[storyIndex].signedUrl && (
+                  <button
+                    type="button"
+                    disabled={downloadingId === vlogs[storyIndex].id}
+                    onClick={(e) => handleDownload(e, vlogs[storyIndex])}
+                    aria-label="Download clip"
+                    title="Download clip"
+                    className="rounded-full bg-black/50 p-2 text-white backdrop-blur-md hover:bg-black/70 transition cursor-pointer disabled:opacity-40"
+                  >
+                    {downloadingId === vlogs[storyIndex].id ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Download className="h-4 w-4" />
+                    )}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setStoryOpen(false)}
+                  aria-label="Close story recap"
+                  className="rounded-full bg-black/50 p-2 text-white backdrop-blur-md hover:bg-black/70 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
             <div className="relative aspect-3/4 w-full bg-black">
