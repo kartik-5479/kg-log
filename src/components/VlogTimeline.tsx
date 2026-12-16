@@ -13,10 +13,18 @@ import {
   Sparkles,
   Bell,
   BellRing,
+  Heart,
+  MessageCircle,
+  Send,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 
-const REACTION_EMOJIS = ["❤️", "😂", "🔥", "🥺", "✨"] as const;
+export interface VlogComment {
+  id: string;
+  sender: string;
+  text: string;
+  created_at: string;
+}
 
 interface VlogItem {
   id: string;
@@ -26,6 +34,7 @@ interface VlogItem {
   caption: string | null;
   recorded_at: string;
   reactions?: Record<string, string>;
+  comments?: VlogComment[];
   signedUrl?: string;
 }
 
@@ -49,11 +58,17 @@ export default function VlogTimeline({
     )}-${String(now.getDate()).padStart(2, "0")}`;
   });
 
-  // Story Recap & Deletion State
+  // Story Recap, Deletion & Comment UI State
   const [storyOpen, setStoryOpen] = useState(false);
   const [storyIndex, setStoryIndex] = useState(0);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [openPickerId, setOpenPickerId] = useState<string | null>(null);
+  const [expandedCommentsId, setExpandedCommentsId] = useState<string | null>(
+    null
+  );
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>(
+    {}
+  );
+  const [sendingCommentId, setSendingCommentId] = useState<string | null>(null);
 
   // Realtime Banner & Browser Notification State
   const [liveAlert, setLiveAlert] = useState<string | null>(null);
@@ -152,6 +167,7 @@ export default function VlogTimeline({
         return {
           ...item,
           reactions: item.reactions || {},
+          comments: Array.isArray(item.comments) ? item.comments : [],
           signedUrl: signed?.signedUrl,
         };
       })
@@ -211,6 +227,9 @@ export default function VlogTimeline({
                 {
                   ...newClip,
                   reactions: newClip.reactions || {},
+                  comments: Array.isArray(newClip.comments)
+                    ? newClip.comments
+                    : [],
                   signedUrl: signed?.signedUrl,
                 },
               ];
@@ -226,7 +245,13 @@ export default function VlogTimeline({
           setVlogs((prev) =>
             prev.map((item) =>
               item.id === updated.id
-                ? { ...item, reactions: updated.reactions || {} }
+                ? {
+                    ...item,
+                    reactions: updated.reactions || {},
+                    comments: Array.isArray(updated.comments)
+                      ? updated.comments
+                      : [],
+                  }
                 : item
             )
           );
@@ -239,19 +264,18 @@ export default function VlogTimeline({
     };
   }, [supabase, currentUserEmail, selectedDate, getSenderProfile]);
 
-  const handleToggleReaction = async (item: VlogItem, emoji: string) => {
+  const handleToggleLike = async (item: VlogItem) => {
     const existingReactions = item.reactions || {};
     const myKey = currentUserProfile.key;
-    const currentEmoji = existingReactions[myKey];
+    const isLiked = Boolean(existingReactions[myKey]);
 
     const nextReactions = { ...existingReactions };
-    if (currentEmoji === emoji) {
+    if (isLiked) {
       delete nextReactions[myKey];
     } else {
-      nextReactions[myKey] = emoji;
+      nextReactions[myKey] = "❤️";
     }
 
-    setOpenPickerId(null);
     setVlogs((prev) =>
       prev.map((v) => (v.id === item.id ? { ...v, reactions: nextReactions } : v))
     );
@@ -262,10 +286,52 @@ export default function VlogTimeline({
       .eq("id", item.id);
   };
 
-  const handleDelete = async (
-    e: React.MouseEvent,
+  const handleAddComment = async (
+    e: React.FormEvent,
     item: VlogItem
   ) => {
+    e.preventDefault();
+    const rawText = (commentDrafts[item.id] || "").trim();
+    if (!rawText || sendingCommentId === item.id) return;
+
+    setSendingCommentId(item.id);
+    const newComment: VlogComment = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      sender: currentUserProfile.name,
+      text: rawText,
+      created_at: new Date().toISOString(),
+    };
+
+    const nextComments = [...(item.comments || []), newComment];
+
+    // Optimistic update
+    setCommentDrafts((prev) => ({ ...prev, [item.id]: "" }));
+    setVlogs((prev) =>
+      prev.map((v) => (v.id === item.id ? { ...v, comments: nextComments } : v))
+    );
+
+    try {
+      await supabase
+        .from("vlogs")
+        .update({ comments: nextComments })
+        .eq("id", item.id);
+    } finally {
+      setSendingCommentId(null);
+    }
+  };
+
+  const handleDeleteComment = async (item: VlogItem, commentId: string) => {
+    const nextComments = (item.comments || []).filter((c) => c.id !== commentId);
+    setVlogs((prev) =>
+      prev.map((v) => (v.id === item.id ? { ...v, comments: nextComments } : v))
+    );
+    await supabase
+      .from("vlogs")
+      .update({ comments: nextComments })
+      .eq("id", item.id);
+  };
+
+  const handleDelete = async (e: React.MouseEvent, item: VlogItem) => {
     e.stopPropagation();
     if (deletingId) return;
     setDeletingId(item.id);
@@ -491,24 +557,28 @@ export default function VlogTimeline({
             <span className="text-[11px] text-zinc-500">Tap box to watch</span>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3 items-start">
             {reversedVlogs.map((item) => {
               const profile = getSenderProfile(item.user_email);
               const isOwner =
                 item.user_email.toLowerCase() === currentUserEmail.toLowerCase();
               const chronologicalIdx = vlogs.findIndex((v) => v.id === item.id);
               const reactions = item.reactions || {};
-              const myReaction = reactions[currentUserProfile.key];
-              const isPickerOpen = openPickerId === item.id;
+              const likedByMe = Boolean(reactions[currentUserProfile.key]);
+              const likeCount = Object.keys(reactions).length;
+              const comments = item.comments || [];
+              const isCommentsOpen = expandedCommentsId === item.id;
 
               return (
                 <div
                   key={item.id}
-                  onClick={() => openStoryAt(chronologicalIdx)}
-                  className="group relative overflow-hidden rounded-2xl border border-white/10 bg-[#141318] shadow-lg cursor-pointer transition hover:border-violet-400/40"
+                  className="group relative overflow-hidden rounded-2xl border border-white/10 bg-[#141318] shadow-lg transition hover:border-violet-400/40"
                 >
                   {/* Compact Rectangular Video Preview */}
-                  <div className="relative aspect-4/3 w-full bg-black">
+                  <div
+                    onClick={() => openStoryAt(chronologicalIdx)}
+                    className="relative aspect-4/3 w-full bg-black cursor-pointer"
+                  >
                     {item.signedUrl ? (
                       <video
                         src={item.signedUrl}
@@ -562,67 +632,120 @@ export default function VlogTimeline({
                     </span>
                   </div>
 
-                  {/* Compact Footer: Caption + Reaction Pill */}
-                  <div
-                    onClick={(e) => e.stopPropagation()}
-                    className="flex items-center justify-between gap-1.5 px-2.5 py-2 bg-[#141318] border-t border-white/5"
-                  >
-                    <p className="truncate text-[11px] text-zinc-300 flex-1">
-                      {item.caption || profile.name}
-                    </p>
-
-                    <div className="flex items-center gap-1 shrink-0">
-                      {/* Existing Reactions */}
-                      {Object.entries(reactions).map(([personKey, emoji]) => (
-                        <span
-                          key={personKey}
-                          className="inline-flex items-center gap-0.5 rounded-full bg-white/5 px-1.5 py-0.5 text-[10px] text-zinc-300"
-                        >
-                          <span className="uppercase text-[8px] text-zinc-400 font-bold">
-                            {personKey.charAt(0)}
-                          </span>
-                          <span>{emoji}</span>
-                        </span>
-                      ))}
-
-                      {/* Quick Reaction Toggle Button */}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setOpenPickerId(isPickerOpen ? null : item.id)
-                        }
-                        aria-label="React to clip"
-                        className={`rounded-full px-1.5 py-0.5 text-xs transition cursor-pointer ${
-                          myReaction
-                            ? "bg-violet-500/25 border border-violet-400/40"
-                            : "bg-white/5 hover:bg-white/15 text-zinc-400"
-                        }`}
-                      >
-                        {myReaction ? "+" : "☺"}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Floating Emoji Picker Bar when tapped */}
-                  {isPickerOpen && (
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      className="absolute inset-x-1.5 bottom-10 z-20 flex items-center justify-around rounded-full border border-white/15 bg-[#1C1B22]/95 px-2 py-1.5 shadow-xl backdrop-blur-md"
-                    >
-                      {REACTION_EMOJIS.map((emoji) => (
-                        <button
-                          key={emoji}
-                          type="button"
-                          onClick={() => handleToggleReaction(item, emoji)}
-                          className={`text-sm hover:scale-125 transition cursor-pointer ${
-                            myReaction === emoji ? "scale-110" : ""
-                          }`}
-                        >
-                          {emoji}
-                        </button>
-                      ))}
+                  {/* Caption Line (if present) */}
+                  {item.caption && (
+                    <div className="px-2.5 pt-2 text-[11px] text-zinc-200 truncate">
+                      {item.caption}
                     </div>
                   )}
+
+                  {/* Compact Like Button + Comment Toggle Bar */}
+                  <div className="flex items-center justify-between px-2.5 py-2 border-t border-white/5 mt-1.5">
+                    {/* Small Like Button */}
+                    <button
+                      type="button"
+                      onClick={() => handleToggleLike(item)}
+                      aria-label={likedByMe ? "Unlike clip" : "Like clip"}
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+                        likedByMe
+                          ? "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                          : "bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-zinc-200 border border-transparent"
+                      }`}
+                    >
+                      <Heart
+                        className={`h-3 w-3 ${
+                          likedByMe ? "fill-rose-400 text-rose-400" : ""
+                        }`}
+                      />
+                      {likeCount > 0 && <span>{likeCount}</span>}
+                    </button>
+
+                    {/* Small Comment Section Toggle */}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedCommentsId(isCommentsOpen ? null : item.id)
+                      }
+                      aria-label="Toggle comments"
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+                        isCommentsOpen || comments.length > 0
+                          ? "bg-violet-500/15 text-violet-300 border border-violet-400/30"
+                          : "bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-zinc-200 border border-transparent"
+                      }`}
+                    >
+                      <MessageCircle className="h-3 w-3" />
+                      <span>{comments.length}</span>
+                    </button>
+                  </div>
+
+                  {/* Compact Comment Section Below the Vlog Box */}
+                  <div className="border-t border-white/5 bg-[#100F14] px-2.5 py-2 space-y-1.5">
+                    {/* Show latest comment preview when collapsed, or all comments when expanded */}
+                    {comments.length > 0 && (
+                      <div className="space-y-1 max-h-24 overflow-y-auto pr-0.5">
+                        {(isCommentsOpen ? comments : comments.slice(-1)).map(
+                          (c) => (
+                            <div
+                              key={c.id}
+                              className="flex items-start justify-between gap-1 text-[10px] leading-snug"
+                            >
+                              <p className="text-zinc-300 wrap-break-word">
+                                <span className="font-semibold text-white">
+                                  {c.sender}:{" "}
+                                </span>
+                                {c.text}
+                              </p>
+                              {c.sender === currentUserProfile.name &&
+                                isCommentsOpen && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleDeleteComment(item, c.id)
+                                    }
+                                    aria-label="Delete comment"
+                                    className="text-zinc-500 hover:text-red-400 shrink-0 cursor-pointer"
+                                  >
+                                    ×
+                                  </button>
+                                )}
+                            </div>
+                          )
+                        )}
+                      </div>
+                    )}
+
+                    {/* Mini Comment Input */}
+                    <form
+                      onSubmit={(e) => handleAddComment(e, item)}
+                      className="flex items-center gap-1"
+                    >
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={commentDrafts[item.id] || ""}
+                        onFocus={() => setExpandedCommentsId(item.id)}
+                        onChange={(e) =>
+                          setCommentDrafts((prev) => ({
+                            ...prev,
+                            [item.id]: e.target.value,
+                          }))
+                        }
+                        placeholder="Add comment..."
+                        className="w-full min-w-0 rounded-lg bg-[#1A1920] border border-white/5 px-2 py-1 text-[10px] text-white placeholder-zinc-500 outline-none focus:border-violet-500/50"
+                      />
+                      <button
+                        type="submit"
+                        disabled={
+                          !(commentDrafts[item.id] || "").trim() ||
+                          sendingCommentId === item.id
+                        }
+                        aria-label="Post comment"
+                        className="rounded-lg bg-violet-600/80 p-1 text-white hover:bg-violet-500 disabled:opacity-30 transition cursor-pointer shrink-0"
+                      >
+                        <Send className="h-2.5 w-2.5" />
+                      </button>
+                    </form>
+                  </div>
                 </div>
               );
             })}
@@ -630,7 +753,7 @@ export default function VlogTimeline({
         </div>
       )}
 
-      {/* Full-Screen Daily Story Recap Modal (also displays reactions!) */}
+      {/* Full-Screen Daily Story Recap Modal */}
       {storyOpen && vlogs[storyIndex] && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 backdrop-blur-md p-4">
           <div className="relative w-full max-w-sm overflow-hidden rounded-3xl border border-white/15 bg-[#121116] shadow-2xl">
@@ -713,29 +836,35 @@ export default function VlogTimeline({
                 </div>
               )}
 
-              {/* Bottom Emoji Reaction Bar inside Full-Screen Player */}
-              <div className="absolute bottom-3 inset-x-4 z-20 flex items-center justify-center gap-2">
-                {REACTION_EMOJIS.map((emoji) => {
-                  const activeReactions = vlogs[storyIndex].reactions || {};
-                  const isSelected =
-                    activeReactions[currentUserProfile.key] === emoji;
+              {/* Bottom Like Button inside Full-Screen Player */}
+              <div className="absolute bottom-3 inset-x-4 z-20 flex items-center justify-center">
+                {(() => {
+                  const activeClip = vlogs[storyIndex];
+                  const activeReactions = activeClip.reactions || {};
+                  const likedByMe = Boolean(
+                    activeReactions[currentUserProfile.key]
+                  );
+                  const count = Object.keys(activeReactions).length;
                   return (
                     <button
-                      key={emoji}
                       type="button"
-                      onClick={() =>
-                        handleToggleReaction(vlogs[storyIndex], emoji)
-                      }
-                      className={`rounded-full px-3 py-1 text-base backdrop-blur-md transition cursor-pointer ${
-                        isSelected
-                          ? "bg-violet-500/40 border border-violet-300 scale-110"
-                          : "bg-black/50 border border-white/15 hover:bg-black/75"
+                      onClick={() => handleToggleLike(activeClip)}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold backdrop-blur-md transition cursor-pointer ${
+                        likedByMe
+                          ? "bg-rose-500/35 border border-rose-400 text-rose-200 scale-105"
+                          : "bg-black/55 border border-white/20 text-white hover:bg-black/75"
                       }`}
                     >
-                      {emoji}
+                      <Heart
+                        className={`h-4 w-4 ${
+                          likedByMe ? "fill-rose-400 text-rose-400" : ""
+                        }`}
+                      />
+                      <span>{likedByMe ? "Liked" : "Like"}</span>
+                      {count > 0 && <span>({count})</span>}
                     </button>
                   );
-                })}
+                })()}
               </div>
             </div>
           </div>
