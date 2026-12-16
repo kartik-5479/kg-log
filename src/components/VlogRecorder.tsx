@@ -15,6 +15,12 @@ import { createClient } from "@/lib/supabase/client";
 
 type DurationOption = 3 | 5 | 8;
 
+interface FocusPoint {
+  x: number; // percentage 0..100
+  y: number; // percentage 0..100
+  key: number;
+}
+
 interface VlogRecorderProps {
   userEmail: string;
   onUploadSuccess?: () => void;
@@ -31,13 +37,17 @@ export default function VlogRecorder({
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const focusTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [isCameraOpen, setIsCameraOpen] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
-  const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
-  const [duration, setDuration] = useState<DurationOption>(5);
+  const [facingMode, setFacingMode] = useState<"user" | "environment">(
+    "environment"
+  );
+  const [duration, setDuration] = useState<DurationOption>(3);
   const [isRecording, setIsRecording] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
+  const [focusPoint, setFocusPoint] = useState<FocusPoint | null>(null);
 
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
   const [recordedUrl, setRecordedUrl] = useState<string | null>(null);
@@ -52,11 +62,16 @@ export default function VlogRecorder({
       clearInterval(timerIntervalRef.current);
       timerIntervalRef.current = null;
     }
+    if (focusTimeoutRef.current) {
+      clearTimeout(focusTimeoutRef.current);
+      focusTimeoutRef.current = null;
+    }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     }
     setCameraReady(false);
+    setFocusPoint(null);
   }, []);
 
   const startCamera = useCallback(
@@ -69,13 +84,30 @@ export default function VlogRecorder({
         const stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: mode,
-            width: { ideal: 640 },
-            height: { ideal: 480 },
+            width: { ideal: 720 },
+            height: { ideal: 960 },
+            frameRate: { ideal: 30 },
           },
           audio: true,
         });
 
         streamRef.current = stream;
+
+        // Enable continuous autofocus initially if supported by mobile hardware
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack && typeof videoTrack.getCapabilities === "function") {
+          const caps = videoTrack.getCapabilities() as MediaTrackCapabilities & {
+            focusMode?: string[];
+          };
+          if (caps.focusMode?.includes("continuous")) {
+            await videoTrack
+              .applyConstraints({
+                advanced: [{ focusMode: "continuous" } as MediaTrackConstraintSet],
+              })
+              .catch(() => {});
+          }
+        }
+
         if (videoPreviewRef.current) {
           videoPreviewRef.current.srcObject = stream;
           await videoPreviewRef.current.play().catch(() => {});
@@ -106,9 +138,79 @@ export default function VlogRecorder({
     };
   }, [recordedUrl, stopCameraStream]);
 
+  // Mobile Tap-to-Focus Handler
+  const handleTapToFocus = async (
+    e: React.MouseEvent<HTMLDivElement> | React.TouchEvent<HTMLDivElement>
+  ) => {
+    if (!cameraReady || recordedUrl || !streamRef.current) return;
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    let clientX = 0;
+    let clientY = 0;
+
+    if ("touches" in e && e.touches.length > 0) {
+      clientX = e.touches[0].clientX;
+      clientY = e.touches[0].clientY;
+    } else if ("clientX" in e) {
+      clientX = e.clientX;
+      clientY = e.clientY;
+    }
+
+    const relX = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const relY = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+
+    // Show animated focus reticle at tapped spot
+    setFocusPoint({
+      x: relX * 100,
+      y: relY * 100,
+      key: Date.now(),
+    });
+
+    if (focusTimeoutRef.current) clearTimeout(focusTimeoutRef.current);
+    focusTimeoutRef.current = setTimeout(() => {
+      setFocusPoint(null);
+    }, 1200);
+
+    // Trigger native hardware focus on mobile camera track
+    const videoTrack = streamRef.current.getVideoTracks()[0];
+    if (!videoTrack || typeof videoTrack.applyConstraints !== "function") return;
+
+    try {
+      const normalizedX = facingMode === "user" ? 1 - relX : relX;
+      const caps = (
+        typeof videoTrack.getCapabilities === "function"
+          ? videoTrack.getCapabilities()
+          : {}
+      ) as MediaTrackCapabilities & { focusMode?: string[] };
+
+      const advancedConstraints: Record<string, unknown>[] = [];
+
+      if (caps.focusMode?.includes("single-shot")) {
+        advancedConstraints.push({
+          focusMode: "single-shot",
+          pointsOfInterest: [{ x: normalizedX, y: relY }],
+        });
+      } else if (caps.focusMode?.includes("continuous")) {
+        advancedConstraints.push({
+          focusMode: "continuous",
+          pointsOfInterest: [{ x: normalizedX, y: relY }],
+        });
+      } else {
+        advancedConstraints.push({
+          pointsOfInterest: [{ x: normalizedX, y: relY }],
+        });
+      }
+
+      await videoTrack.applyConstraints({
+        advanced: advancedConstraints as MediaTrackConstraintSet[],
+      });
+    } catch {
+      // Some front-facing or desktop cameras ignore pointsOfInterest; reticle still gives clean feedback
+    }
+  };
+
   const getSafeMimeType = (): string => {
     if (typeof MediaRecorder === "undefined") return "";
-    // Prefer VP8 or standard webm/mp4 over VP9 (VP9 often outputs blank frames on Windows hardware encoders)
     const candidates = [
       "video/webm;codecs=vp8,opus",
       "video/webm",
@@ -146,8 +248,10 @@ export default function VlogRecorder({
 
     try {
       const mimeType = getSafeMimeType();
+      // ~850 kbps video + 64 kbps audio produces ~330-380 KB for a 3s clip
       const options: MediaRecorderOptions = {
-        videoBitsPerSecond: 750_000,
+        videoBitsPerSecond: 850_000,
+        audioBitsPerSecond: 64_000,
       };
       if (mimeType) {
         options.mimeType = mimeType;
@@ -168,7 +272,7 @@ export default function VlogRecorder({
 
         if (blob.size < 1024) {
           setErrorMsg(
-            "Recorded clip was empty (0 KB). Make sure your webcam isn't in use by another app and try again."
+            "Recorded clip was empty (0 KB). Make sure your camera isn't in use by another app and try again."
           );
           return;
         }
@@ -179,7 +283,6 @@ export default function VlogRecorder({
         stopCameraStream();
       };
 
-      // Omit timeslice argument so Chrome writes a clean single container header
       recorder.start();
       setIsRecording(true);
 
@@ -224,11 +327,10 @@ export default function VlogRecorder({
     setUploading(true);
     setErrorMsg(null);
 
-    // Timeout guard so the button can never hang forever
     const timeoutId = setTimeout(() => {
       setUploading(false);
       setErrorMsg(
-        "Upload timed out after 15s. Check that you ran the SQL script in Supabase to create the 'vlogs' bucket and table."
+        "Upload timed out after 15s. Please check your connection and try again."
       );
     }, 15000);
 
@@ -246,7 +348,6 @@ export default function VlogRecorder({
       const ext = isMp4 ? "mp4" : "webm";
       const fileName = `${user.id}/${Date.now()}.${ext}`;
 
-      // 1. Upload video to private 'vlogs' bucket
       const { error: uploadError } = await supabase.storage
         .from("vlogs")
         .upload(fileName, recordedBlob, {
@@ -258,7 +359,6 @@ export default function VlogRecorder({
         throw new Error(`Storage error: ${uploadError.message}`);
       }
 
-      // 2. Save metadata row in 'vlogs' table
       const { error: dbError } = await supabase.from("vlogs").insert({
         user_email: userEmail,
         video_path: fileName,
@@ -334,7 +434,7 @@ export default function VlogRecorder({
               : isRecording
               ? `Recording (${(elapsedMs / 1000).toFixed(1)}s / ${duration}s)`
               : cameraReady
-              ? "Logus Camera Ready"
+              ? "Tap screen to focus"
               : "Starting camera..."}
           </span>
         </div>
@@ -372,8 +472,11 @@ export default function VlogRecorder({
         </div>
       )}
 
-      {/* 3:4 Vertical Viewport */}
-      <div className="relative aspect-3/4 w-full overflow-hidden rounded-2xl bg-black border border-white/10">
+      {/* 3:4 Vertical Viewport with Tap-to-Focus */}
+      <div
+        onClick={handleTapToFocus}
+        className="relative aspect-3/4 w-full overflow-hidden rounded-2xl bg-black border border-white/10 select-none"
+      >
         {recordedUrl ? (
           <video
             key={recordedUrl}
@@ -382,6 +485,7 @@ export default function VlogRecorder({
             loop
             playsInline
             onClick={(e) => {
+              e.stopPropagation();
               const vid = e.currentTarget;
               if (vid.paused) vid.play();
               else vid.pause();
@@ -396,9 +500,30 @@ export default function VlogRecorder({
             autoPlay
             muted
             playsInline
-            className={`h-full w-full object-cover ${
+            className={`h-full w-full object-cover cursor-crosshair ${
               facingMode === "user" ? "-scale-x-100" : ""
             }`}
+          />
+        )}
+
+        {/* Mobile Tap-to-Focus Reticle Square */}
+        {focusPoint && !recordedUrl && (
+          <div
+            key={focusPoint.key}
+            style={{
+              left: `${focusPoint.x}%`,
+              top: `${focusPoint.y}%`,
+            }}
+            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 h-16 w-16 rounded-xl border-2 border-amber-300 shadow-[0_0_15px_rgba(252,211,77,0.6)] animate-ping"
+          />
+        )}
+        {focusPoint && !recordedUrl && (
+          <div
+            style={{
+              left: `${focusPoint.x}%`,
+              top: `${focusPoint.y}%`,
+            }}
+            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 h-14 w-14 rounded-xl border-2 border-amber-300/90 transition-transform duration-150"
           />
         )}
 
