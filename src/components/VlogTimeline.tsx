@@ -1,0 +1,470 @@
+"use client";
+
+import React, { useEffect, useState, useCallback, useMemo } from "react";
+import {
+  Clock,
+  Film,
+  Loader2,
+  Play,
+  X,
+  ChevronLeft,
+  ChevronRight,
+  Trash2,
+  Calendar,
+  Sparkles,
+} from "lucide-react";
+import { createClient } from "@/lib/supabase/client";
+
+interface VlogItem {
+  id: string;
+  user_email: string;
+  video_path: string;
+  duration_sec: number;
+  caption: string | null;
+  recorded_at: string;
+  signedUrl?: string;
+}
+
+interface VlogTimelineProps {
+  refreshTrigger: number;
+  currentUserEmail: string;
+}
+
+export default function VlogTimeline({
+  refreshTrigger,
+  currentUserEmail,
+}: VlogTimelineProps) {
+  const supabase = createClient();
+  const [vlogs, setVlogs] = useState<VlogItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [selectedDate, setSelectedDate] = useState<string>(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+      2,
+      "0"
+    )}-${String(now.getDate()).padStart(2, "0")}`;
+  });
+
+  // Story Recap Modal State
+  const [storyOpen, setStoryOpen] = useState(false);
+  const [storyIndex, setStoryIndex] = useState(0);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const getSenderProfile = (email: string) => {
+    const lower = email.toLowerCase();
+    if (lower.includes("kartik")) {
+      return {
+        name: "Kartik",
+        initial: "K",
+        badgeClass:
+          "bg-violet-500/20 border-violet-400/40 text-violet-300",
+        dotClass: "bg-violet-400",
+      };
+    }
+    if (lower.includes("gawan") || lower.startsWith("g")) {
+      return {
+        name: "Gawan",
+        initial: "G",
+        badgeClass: "bg-amber-500/20 border-amber-400/40 text-amber-300",
+        dotClass: "bg-amber-400",
+      };
+    }
+    const prefix = email.split("@")[0];
+    const formatted = prefix.charAt(0).toUpperCase() + prefix.slice(1);
+    return {
+      name: formatted,
+      initial: formatted.charAt(0),
+      badgeClass: "bg-sky-500/20 border-sky-400/40 text-sky-300",
+      dotClass: "bg-sky-400",
+    };
+  };
+
+  const fetchVlogsForDate = useCallback(async () => {
+    setLoading(true);
+
+    // Build local day start/end ISO timestamps
+    const [year, month, day] = selectedDate.split("-").map(Number);
+    const startOfDay = new Date(year, month - 1, day, 0, 0, 0, 0);
+    const endOfDay = new Date(year, month - 1, day, 23, 59, 59, 999);
+
+    const { data, error } = await supabase
+      .from("vlogs")
+      .select("*")
+      .gte("recorded_at", startOfDay.toISOString())
+      .lte("recorded_at", endOfDay.toISOString())
+      .order("recorded_at", { ascending: true });
+
+    if (error || !data) {
+      setVlogs([]);
+      setLoading(false);
+      return;
+    }
+
+    const withUrls = await Promise.all(
+      data.map(async (item: VlogItem) => {
+        const { data: signed } = await supabase.storage
+          .from("vlogs")
+          .createSignedUrl(item.video_path, 3600);
+        return {
+          ...item,
+          signedUrl: signed?.signedUrl,
+        };
+      })
+    );
+
+    setVlogs(withUrls);
+    setLoading(false);
+  }, [supabase, selectedDate]);
+
+  useEffect(() => {
+    fetchVlogsForDate();
+  }, [fetchVlogsForDate, refreshTrigger]);
+
+  const handleDelete = async (item: VlogItem) => {
+    if (deletingId) return;
+    setDeletingId(item.id);
+
+    try {
+      await supabase.storage.from("vlogs").remove([item.video_path]);
+      await supabase.from("vlogs").delete().eq("id", item.id);
+      setVlogs((prev) => prev.filter((v) => v.id !== item.id));
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  // Map 24 hours (0..23) -> clips recorded in that hour
+  const hourlyMap = useMemo(() => {
+    const map = new Map<number, VlogItem[]>();
+    for (const clip of vlogs) {
+      const hr = new Date(clip.recorded_at).getHours();
+      const existing = map.get(hr) || [];
+      existing.push(clip);
+      map.set(hr, existing);
+    }
+    return map;
+  }, [vlogs]);
+
+  const formatHourLabel = (hr: number) => {
+    if (hr === 0) return "12 am";
+    if (hr < 12) return `${hr} am`;
+    if (hr === 12) return "12 pm";
+    return `${hr - 12} pm`;
+  };
+
+  const formatTime = (iso: string) => {
+    return new Date(iso).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  };
+
+  const openStoryAt = (index: number) => {
+    if (vlogs.length === 0) return;
+    setStoryIndex(Math.max(0, Math.min(index, vlogs.length - 1)));
+    setStoryOpen(true);
+  };
+
+  const nextStory = () => {
+    if (storyIndex < vlogs.length - 1) {
+      setStoryIndex((prev) => prev + 1);
+    } else {
+      setStoryOpen(false);
+    }
+  };
+
+  const prevStory = () => {
+    if (storyIndex > 0) {
+      setStoryIndex((prev) => prev - 1);
+    }
+  };
+
+  const reversedVlogs = useMemo(() => [...vlogs].reverse(), [vlogs]);
+
+  return (
+    <div className="w-full max-w-md mx-auto space-y-6">
+      {/* Date Picker & Recap Trigger Bar */}
+      <div className="rounded-3xl border border-white/10 bg-[#141318] p-4 shadow-xl space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <label className="flex items-center gap-2 rounded-xl border border-white/10 bg-[#1C1B22] px-3 py-2 text-xs text-zinc-200 cursor-pointer">
+            <Calendar className="h-3.5 w-3.5 text-violet-400" />
+            <input
+              type="date"
+              value={selectedDate}
+              onChange={(e) => setSelectedDate(e.target.value)}
+              className="bg-transparent text-xs font-medium text-white outline-none scheme-dark cursor-pointer"
+            />
+          </label>
+
+          {vlogs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => openStoryAt(0)}
+              className="flex items-center gap-1.5 rounded-xl bg-amber-400/15 border border-amber-400/30 px-3.5 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-400/25 transition cursor-pointer"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Play Day Recap ({vlogs.length})</span>
+            </button>
+          )}
+        </div>
+
+        {/* 24-Hour Logus Slot Grid */}
+        <div>
+          <div className="flex items-center justify-between mb-2 px-0.5">
+            <span className="text-[11px] font-medium text-zinc-400">
+              24-Hour Log Grid
+            </span>
+            <div className="flex items-center gap-3 text-[10px] text-zinc-400">
+              <span className="flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-violet-400" /> Kartik
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-amber-400" /> Gawan
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-6 gap-1.5">
+            {Array.from({ length: 24 }, (_, hr) => {
+              const clips = hourlyMap.get(hr) || [];
+              const hasClips = clips.length > 0;
+              const firstClipIndex = hasClips
+                ? vlogs.findIndex((v) => v.id === clips[0].id)
+                : -1;
+
+              return (
+                <button
+                  key={hr}
+                  type="button"
+                  disabled={!hasClips}
+                  onClick={() => hasClips && openStoryAt(firstClipIndex)}
+                  title={
+                    hasClips
+                      ? `${formatHourLabel(hr)} • ${clips.length} clip(s)`
+                      : `${formatHourLabel(hr)} • Empty`
+                  }
+                  className={`flex flex-col items-center justify-center rounded-xl py-1.5 border text-[10px] transition ${
+                    hasClips
+                      ? "border-violet-400/40 bg-violet-500/15 text-white hover:bg-violet-500/25 cursor-pointer"
+                      : "border-white/5 bg-[#1A1920] text-zinc-600 cursor-default"
+                  }`}
+                >
+                  <span className="font-medium">{formatHourLabel(hr)}</span>
+                  <div className="mt-1 flex items-center gap-0.5 h-1.5">
+                    {clips.slice(0, 3).map((c) => {
+                      const profile = getSenderProfile(c.user_email);
+                      return (
+                        <span
+                          key={c.id}
+                          className={`h-1.5 w-1.5 rounded-full ${profile.dotClass}`}
+                        />
+                      );
+                    })}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Feed Section */}
+      {loading ? (
+        <div className="flex items-center justify-center py-12 text-zinc-400 gap-2 text-sm">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          Loading moments...
+        </div>
+      ) : reversedVlogs.length === 0 ? (
+        <div className="rounded-3xl border border-white/10 bg-[#141318] p-8 text-center">
+          <Film className="h-8 w-8 text-violet-400 mx-auto mb-3 opacity-80" />
+          <h3 className="text-sm font-semibold text-white">
+            No clips logged on this date
+          </h3>
+          <p className="mt-1 text-xs text-zinc-400">
+            Record a 3s–8s check-in above to fill your hourly grid!
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          <div className="flex items-center justify-between px-1">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+              Timeline ({reversedVlogs.length})
+            </h2>
+          </div>
+
+          {reversedVlogs.map((item) => {
+            const profile = getSenderProfile(item.user_email);
+            const isOwner =
+              item.user_email.toLowerCase() === currentUserEmail.toLowerCase();
+            const chronologicalIdx = vlogs.findIndex((v) => v.id === item.id);
+
+            return (
+              <article
+                key={item.id}
+                className="overflow-hidden rounded-3xl border border-white/10 bg-[#141318] shadow-xl"
+              >
+                {/* Card Header */}
+                <div className="flex items-center justify-between px-4 py-3 border-b border-white/5">
+                  <div className="flex items-center gap-2.5">
+                    <div
+                      className={`flex h-7 w-7 items-center justify-center rounded-full border text-xs font-bold ${profile.badgeClass}`}
+                    >
+                      {profile.initial}
+                    </div>
+                    <span className="text-xs font-semibold text-white">
+                      {profile.name}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-1 text-[11px] text-zinc-400">
+                      <Clock className="h-3 w-3" />
+                      <span>{formatTime(item.recorded_at)}</span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => openStoryAt(chronologicalIdx)}
+                      aria-label="Play in story mode"
+                      className="rounded-lg bg-white/5 p-1.5 text-zinc-300 hover:bg-white/10 transition cursor-pointer"
+                    >
+                      <Play className="h-3 w-3" />
+                    </button>
+
+                    {isOwner && (
+                      <button
+                        type="button"
+                        disabled={deletingId === item.id}
+                        onClick={() => handleDelete(item)}
+                        aria-label="Delete clip"
+                        className="rounded-lg bg-white/5 p-1.5 text-zinc-400 hover:bg-red-500/20 hover:text-red-300 transition cursor-pointer disabled:opacity-40"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Vertical 3:4 Video */}
+                <div className="aspect-3/4 w-full bg-black">
+                  {item.signedUrl ? (
+                    <video
+                      src={item.signedUrl}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full items-center justify-center text-xs text-zinc-500">
+                      Video unavailable
+                    </div>
+                  )}
+                </div>
+
+                {/* Caption */}
+                {item.caption && (
+                  <div className="px-4 py-3 text-xs text-zinc-200 border-t border-white/5">
+                    {item.caption}
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Full-Screen Daily Story Recap Modal */}
+      {storyOpen && vlogs[storyIndex] && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 backdrop-blur-md p-4">
+          <div className="relative w-full max-w-sm overflow-hidden rounded-3xl border border-white/15 bg-[#121116] shadow-2xl">
+            {/* Segmented Story Progress Bar */}
+            <div className="absolute top-3 left-3 right-3 z-20 flex gap-1">
+              {vlogs.map((v, idx) => (
+                <div
+                  key={v.id}
+                  className="h-1 flex-1 overflow-hidden rounded-full bg-white/25"
+                >
+                  <div
+                    className={`h-full transition-all ${
+                      idx <= storyIndex ? "w-full bg-white" : "w-0"
+                    }`}
+                  />
+                </div>
+              ))}
+            </div>
+
+            {/* Story Top Info Overlay */}
+            <div className="absolute top-6 left-3 right-3 z-20 flex items-center justify-between">
+              {(() => {
+                const activeClip = vlogs[storyIndex];
+                const profile = getSenderProfile(activeClip.user_email);
+                return (
+                  <div className="flex items-center gap-2 rounded-full bg-black/50 px-3 py-1.5 backdrop-blur-md">
+                    <span
+                      className={`flex h-5 w-5 items-center justify-center rounded-full border text-[10px] font-bold ${profile.badgeClass}`}
+                    >
+                      {profile.initial}
+                    </span>
+                    <span className="text-xs font-semibold text-white">
+                      {profile.name}
+                    </span>
+                    <span className="text-[11px] text-zinc-300">
+                      • {formatTime(activeClip.recorded_at)}
+                    </span>
+                  </div>
+                );
+              })()}
+
+              <button
+                type="button"
+                onClick={() => setStoryOpen(false)}
+                aria-label="Close story recap"
+                className="rounded-full bg-black/50 p-2 text-white backdrop-blur-md hover:bg-black/70 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Story Video */}
+            <div className="relative aspect-3/4 w-full bg-black">
+              <video
+                key={vlogs[storyIndex].id}
+                src={vlogs[storyIndex].signedUrl}
+                autoPlay
+                playsInline
+                onEnded={nextStory}
+                className="h-full w-full object-cover"
+              />
+
+              {/* Tap Left / Right Navigation Zones */}
+              <button
+                type="button"
+                onClick={prevStory}
+                aria-label="Previous clip"
+                className="absolute inset-y-16 left-0 w-1/3 flex items-center justify-start pl-2 text-white/40 hover:text-white cursor-pointer"
+              >
+                {storyIndex > 0 && <ChevronLeft className="h-6 w-6" />}
+              </button>
+              <button
+                type="button"
+                onClick={nextStory}
+                aria-label="Next clip"
+                className="absolute inset-y-16 right-0 w-1/3 flex items-center justify-end pr-2 text-white/40 hover:text-white cursor-pointer"
+              >
+                <ChevronRight className="h-6 w-6" />
+              </button>
+
+              {/* Caption Overlay */}
+              {vlogs[storyIndex].caption && (
+                <div className="absolute bottom-4 left-4 right-4 rounded-2xl bg-black/60 px-4 py-2.5 text-center text-xs text-white backdrop-blur-md">
+                  {vlogs[storyIndex].caption}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
