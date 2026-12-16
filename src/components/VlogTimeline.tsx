@@ -2,7 +2,6 @@
 
 import React, { useEffect, useState, useCallback, useMemo } from "react";
 import {
-  Clock,
   Film,
   Loader2,
   Play,
@@ -54,6 +53,7 @@ export default function VlogTimeline({
   const [storyOpen, setStoryOpen] = useState(false);
   const [storyIndex, setStoryIndex] = useState(0);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [openPickerId, setOpenPickerId] = useState<string | null>(null);
 
   // Realtime Banner & Browser Notification State
   const [liveAlert, setLiveAlert] = useState<string | null>(null);
@@ -95,7 +95,7 @@ export default function VlogTimeline({
         key: "kartik",
         name: "Kartik",
         initial: "K",
-        badgeClass: "bg-violet-500/20 border-violet-400/40 text-violet-300",
+        badgeClass: "bg-violet-500/30 border-violet-400/50 text-violet-200",
         dotClass: "bg-violet-400",
       };
     }
@@ -104,7 +104,7 @@ export default function VlogTimeline({
         key: "gawan",
         name: "Gawan",
         initial: "G",
-        badgeClass: "bg-amber-500/20 border-amber-400/40 text-amber-300",
+        badgeClass: "bg-amber-500/30 border-amber-400/50 text-amber-200",
         dotClass: "bg-amber-400",
       };
     }
@@ -114,7 +114,7 @@ export default function VlogTimeline({
       key: prefix.toLowerCase(),
       name: formatted,
       initial: formatted.charAt(0),
-      badgeClass: "bg-sky-500/20 border-sky-400/40 text-sky-300",
+      badgeClass: "bg-sky-500/30 border-sky-400/50 text-sky-200",
       dotClass: "bg-sky-400",
     };
   }, []);
@@ -251,6 +251,7 @@ export default function VlogTimeline({
       nextReactions[myKey] = emoji;
     }
 
+    setOpenPickerId(null);
     setVlogs((prev) =>
       prev.map((v) => (v.id === item.id ? { ...v, reactions: nextReactions } : v))
     );
@@ -261,7 +262,11 @@ export default function VlogTimeline({
       .eq("id", item.id);
   };
 
-  const handleDelete = async (item: VlogItem) => {
+  const handleDelete = async (
+    e: React.MouseEvent,
+    item: VlogItem
+  ) => {
+    e.stopPropagation();
     if (deletingId) return;
     setDeletingId(item.id);
 
@@ -461,9 +466,9 @@ export default function VlogTimeline({
         </div>
       </div>
 
-      {/* Feed Section */}
+      {/* Compact Rectangular Boxes Grid */}
       {loading ? (
-        <div className="flex items-center justify-center py-12 text-zinc-400 gap-2 text-sm">
+        <div className="flex items-center justify-center py-10 text-zinc-400 gap-2 text-sm">
           <Loader2 className="h-4 w-4 animate-spin" />
           Loading moments...
         </div>
@@ -478,136 +483,154 @@ export default function VlogTimeline({
           </p>
         </div>
       ) : (
-        <div className="space-y-5">
+        <div className="space-y-3">
           <div className="flex items-center justify-between px-1">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-              Timeline ({reversedVlogs.length})
+              Logged Moments ({reversedVlogs.length})
             </h2>
+            <span className="text-[11px] text-zinc-500">Tap box to watch</span>
           </div>
 
-          {reversedVlogs.map((item) => {
-            const profile = getSenderProfile(item.user_email);
-            const isOwner =
-              item.user_email.toLowerCase() === currentUserEmail.toLowerCase();
-            const chronologicalIdx = vlogs.findIndex((v) => v.id === item.id);
-            const reactions = item.reactions || {};
-            const myReaction = reactions[currentUserProfile.key];
+          <div className="grid grid-cols-2 gap-3">
+            {reversedVlogs.map((item) => {
+              const profile = getSenderProfile(item.user_email);
+              const isOwner =
+                item.user_email.toLowerCase() === currentUserEmail.toLowerCase();
+              const chronologicalIdx = vlogs.findIndex((v) => v.id === item.id);
+              const reactions = item.reactions || {};
+              const myReaction = reactions[currentUserProfile.key];
+              const isPickerOpen = openPickerId === item.id;
 
-            return (
-              <article
-                key={item.id}
-                className="overflow-hidden rounded-3xl border border-white/10 bg-[#141318] shadow-xl"
-              >
-                {/* Card Header */}
-                <div className="flex items-center justify-between px-4 py-3 border-b border-white/5">
-                  <div className="flex items-center gap-2.5">
-                    <div
-                      className={`flex h-7 w-7 items-center justify-center rounded-full border text-xs font-bold ${profile.badgeClass}`}
-                    >
-                      {profile.initial}
+              return (
+                <div
+                  key={item.id}
+                  onClick={() => openStoryAt(chronologicalIdx)}
+                  className="group relative overflow-hidden rounded-2xl border border-white/10 bg-[#141318] shadow-lg cursor-pointer transition hover:border-violet-400/40"
+                >
+                  {/* Compact Rectangular Video Preview */}
+                  <div className="relative aspect-4/3 w-full bg-black">
+                    {item.signedUrl ? (
+                      <video
+                        src={item.signedUrl}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="h-full w-full object-cover opacity-90 group-hover:opacity-100 transition"
+                      />
+                    ) : (
+                      <div className="flex h-full items-center justify-center text-[11px] text-zinc-500">
+                        Unavailable
+                      </div>
+                    )}
+
+                    {/* Top Gradient & Timestamp Overlay */}
+                    <div className="absolute inset-x-0 top-0 flex items-center justify-between bg-linear-to-b from-black/80 via-black/40 to-transparent p-2">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`flex h-5 w-5 items-center justify-center rounded-full border text-[10px] font-bold backdrop-blur-sm ${profile.badgeClass}`}
+                        >
+                          {profile.initial}
+                        </span>
+                        <span className="text-[11px] font-semibold text-white drop-shadow">
+                          {formatTime(item.recorded_at)}
+                        </span>
+                      </div>
+
+                      {isOwner && (
+                        <button
+                          type="button"
+                          disabled={deletingId === item.id}
+                          onClick={(e) => handleDelete(e, item)}
+                          aria-label="Delete clip"
+                          className="rounded-full bg-black/50 p-1 text-zinc-300 hover:bg-red-500/80 hover:text-white transition cursor-pointer disabled:opacity-40"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
                     </div>
-                    <span className="text-xs font-semibold text-white">
-                      {profile.name}
+
+                    {/* Center Play Pill */}
+                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-black/45 border border-white/25 text-white backdrop-blur-xs group-hover:scale-110 transition">
+                        <Play className="h-3.5 w-3.5 fill-white ml-0.5" />
+                      </div>
+                    </div>
+
+                    {/* Duration Tag Bottom-Right */}
+                    <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-zinc-200">
+                      {item.duration_sec}s
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2.5">
-                    <div className="flex items-center gap-1 text-[11px] text-zinc-400">
-                      <Clock className="h-3 w-3" />
-                      <span>{formatTime(item.recorded_at)}</span>
-                    </div>
+                  {/* Compact Footer: Caption + Reaction Pill */}
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="flex items-center justify-between gap-1.5 px-2.5 py-2 bg-[#141318] border-t border-white/5"
+                  >
+                    <p className="truncate text-[11px] text-zinc-300 flex-1">
+                      {item.caption || profile.name}
+                    </p>
 
-                    <button
-                      type="button"
-                      onClick={() => openStoryAt(chronologicalIdx)}
-                      aria-label="Play in story mode"
-                      className="rounded-lg bg-white/5 p-1.5 text-zinc-300 hover:bg-white/10 transition cursor-pointer"
-                    >
-                      <Play className="h-3 w-3" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {/* Existing Reactions */}
+                      {Object.entries(reactions).map(([personKey, emoji]) => (
+                        <span
+                          key={personKey}
+                          className="inline-flex items-center gap-0.5 rounded-full bg-white/5 px-1.5 py-0.5 text-[10px] text-zinc-300"
+                        >
+                          <span className="uppercase text-[8px] text-zinc-400 font-bold">
+                            {personKey.charAt(0)}
+                          </span>
+                          <span>{emoji}</span>
+                        </span>
+                      ))}
 
-                    {isOwner && (
+                      {/* Quick Reaction Toggle Button */}
                       <button
                         type="button"
-                        disabled={deletingId === item.id}
-                        onClick={() => handleDelete(item)}
-                        aria-label="Delete clip"
-                        className="rounded-lg bg-white/5 p-1.5 text-zinc-400 hover:bg-red-500/20 hover:text-red-300 transition cursor-pointer disabled:opacity-40"
+                        onClick={() =>
+                          setOpenPickerId(isPickerOpen ? null : item.id)
+                        }
+                        aria-label="React to clip"
+                        className={`rounded-full px-1.5 py-0.5 text-xs transition cursor-pointer ${
+                          myReaction
+                            ? "bg-violet-500/25 border border-violet-400/40"
+                            : "bg-white/5 hover:bg-white/15 text-zinc-400"
+                        }`}
                       >
-                        <Trash2 className="h-3 w-3" />
+                        {myReaction ? "+" : "☺"}
                       </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Vertical 3:4 Video */}
-                <div className="aspect-3/4 w-full bg-black">
-                  {item.signedUrl ? (
-                    <video
-                      src={item.signedUrl}
-                      controls
-                      playsInline
-                      preload="metadata"
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-full items-center justify-center text-xs text-zinc-500">
-                      Video unavailable
                     </div>
-                  )}
-                </div>
-
-                {/* Caption */}
-                {item.caption && (
-                  <div className="px-4 py-2.5 text-xs text-zinc-200 border-t border-white/5">
-                    {item.caption}
                   </div>
-                )}
 
-                {/* Quick Emoji Reaction Bar */}
-                <div className="flex items-center justify-between px-4 py-2.5 border-t border-white/5 bg-[#111015]">
-                  <div className="flex items-center gap-1.5">
-                    {REACTION_EMOJIS.map((emoji) => {
-                      const isSelected = myReaction === emoji;
-                      return (
+                  {/* Floating Emoji Picker Bar when tapped */}
+                  {isPickerOpen && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute inset-x-1.5 bottom-10 z-20 flex items-center justify-around rounded-full border border-white/15 bg-[#1C1B22]/95 px-2 py-1.5 shadow-xl backdrop-blur-md"
+                    >
+                      {REACTION_EMOJIS.map((emoji) => (
                         <button
                           key={emoji}
                           type="button"
                           onClick={() => handleToggleReaction(item, emoji)}
-                          className={`rounded-full px-2.5 py-1 text-sm transition cursor-pointer ${
-                            isSelected
-                              ? "bg-violet-500/25 border border-violet-400/50 scale-105"
-                              : "bg-white/5 border border-transparent hover:bg-white/10"
+                          className={`text-sm hover:scale-125 transition cursor-pointer ${
+                            myReaction === emoji ? "scale-110" : ""
                           }`}
                         >
                           {emoji}
                         </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Active Reactions Summary (K & G) */}
-                  <div className="flex items-center gap-1.5">
-                    {Object.entries(reactions).map(([personKey, emoji]) => (
-                      <span
-                        key={personKey}
-                        className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-[#1C1B22] px-2 py-0.5 text-[11px] text-zinc-300"
-                      >
-                        <span className="font-bold uppercase text-[9px] text-zinc-400">
-                          {personKey.charAt(0)}
-                        </span>
-                        <span>{emoji}</span>
-                      </span>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              </article>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       )}
 
-      {/* Full-Screen Daily Story Recap Modal */}
+      {/* Full-Screen Daily Story Recap Modal (also displays reactions!) */}
       {storyOpen && vlogs[storyIndex] && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 backdrop-blur-md p-4">
           <div className="relative w-full max-w-sm overflow-hidden rounded-3xl border border-white/15 bg-[#121116] shadow-2xl">
@@ -685,10 +708,35 @@ export default function VlogTimeline({
               </button>
 
               {vlogs[storyIndex].caption && (
-                <div className="absolute bottom-4 left-4 right-4 rounded-2xl bg-black/60 px-4 py-2.5 text-center text-xs text-white backdrop-blur-md">
+                <div className="absolute bottom-14 left-4 right-4 rounded-2xl bg-black/60 px-4 py-2 text-center text-xs text-white backdrop-blur-md">
                   {vlogs[storyIndex].caption}
                 </div>
               )}
+
+              {/* Bottom Emoji Reaction Bar inside Full-Screen Player */}
+              <div className="absolute bottom-3 inset-x-4 z-20 flex items-center justify-center gap-2">
+                {REACTION_EMOJIS.map((emoji) => {
+                  const activeReactions = vlogs[storyIndex].reactions || {};
+                  const isSelected =
+                    activeReactions[currentUserProfile.key] === emoji;
+                  return (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() =>
+                        handleToggleReaction(vlogs[storyIndex], emoji)
+                      }
+                      className={`rounded-full px-3 py-1 text-base backdrop-blur-md transition cursor-pointer ${
+                        isSelected
+                          ? "bg-violet-500/40 border border-violet-300 scale-110"
+                          : "bg-black/50 border border-white/15 hover:bg-black/75"
+                      }`}
+                    >
+                      {emoji}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>
