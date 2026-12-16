@@ -27,10 +27,11 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#0A0A0C",
+  themeColor: "#000000",
   width: "device-width",
   initialScale: 1,
   maximumScale: 1,
+  viewportFit: "cover",
 };
 
 export default function RootLayout({
@@ -40,8 +41,15 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className={`${jakarta.variable} ${fredoka.variable}`}>
-      <body className="font-sans antialiased bg-[#0A0A0C] text-white selection:bg-violet-500/30">
-        {children}
+      <body className="font-sans antialiased bg-black text-white selection:bg-[#5B8DEF]/30 min-h-dvh">
+        {/* Logus Fluorescent Sky-Blue Viewport Frame */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-50 rounded-[28px] sm:rounded-[34px] border-4 border-[#5B8DEF] shadow-[inset_0_0_16px_rgba(91,141,239,0.55),0_0_20px_rgba(91,141,239,0.45)]"
+        />
+
+        {/* App Content */}
+        <div className="relative min-h-dvh p-1">{children}</div>
       </body>
     </html>
   );

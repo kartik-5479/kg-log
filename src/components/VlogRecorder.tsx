@@ -2,7 +2,6 @@
 
 import React, { useState, useRef, useEffect, useCallback } from "react";
 import {
-  Camera,
   RefreshCw,
   UploadCloud,
   RotateCcw,
@@ -23,11 +22,13 @@ interface FocusPoint {
 
 interface VlogRecorderProps {
   userEmail: string;
+  openSignal?: number;
   onUploadSuccess?: () => void;
 }
 
 export default function VlogRecorder({
   userEmail,
+  openSignal,
   onUploadSuccess,
 }: VlogRecorderProps) {
   const supabase = createClient();
@@ -56,6 +57,14 @@ export default function VlogRecorder({
   const [uploading, setUploading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  // Trigger camera open when "Tap to shoot" or bottom dock Camera button is tapped
+  useEffect(() => {
+    if (openSignal && openSignal > 0) {
+      setSuccessMsg(null);
+      setIsCameraOpen(true);
+    }
+  }, [openSignal]);
 
   const stopCameraStream = useCallback(() => {
     if (timerIntervalRef.current) {
@@ -102,7 +111,9 @@ export default function VlogRecorder({
           if (caps.focusMode?.includes("continuous")) {
             await videoTrack
               .applyConstraints({
-                advanced: [{ focusMode: "continuous" } as MediaTrackConstraintSet],
+                advanced: [
+                  { focusMode: "continuous" } as MediaTrackConstraintSet,
+                ],
               })
               .catch(() => {});
           }
@@ -205,7 +216,7 @@ export default function VlogRecorder({
         advanced: advancedConstraints as MediaTrackConstraintSet[],
       });
     } catch {
-      // Some front-facing or desktop cameras ignore pointsOfInterest; reticle still gives clean feedback
+      // Front-facing or desktop cameras without pointsOfInterest still show the reticle
     }
   };
 
@@ -391,38 +402,19 @@ export default function VlogRecorder({
   const fileSizeKb = recordedBlob ? Math.round(recordedBlob.size / 1024) : 0;
 
   if (!isCameraOpen) {
+    if (!successMsg) return null;
     return (
-      <div className="w-full max-w-md mx-auto flex flex-col items-center gap-3">
-        {successMsg && (
-          <div className="w-full flex items-center gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-            <span>{successMsg}</span>
-          </div>
-        )}
-
-        <button
-          type="button"
-          onClick={() => {
-            setSuccessMsg(null);
-            setIsCameraOpen(true);
-          }}
-          className="group flex w-full items-center justify-center gap-3 rounded-2xl bg-linear-to-r from-[#6366F1] via-[#7C3AED] to-[#8B5CF6] px-6 py-4 text-sm font-semibold text-white shadow-[0_10px_30px_rgba(124,58,237,0.35)] hover:brightness-110 transition cursor-pointer"
-        >
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src="/logo.png"
-            alt=""
-            className="h-7 w-7 rounded-lg object-cover border border-white/20 transition-transform group-hover:rotate-12"
-          />
-          <span>Record Hourly Clip ({duration}s)</span>
-          <Camera className="h-4 w-4 opacity-80" />
-        </button>
+      <div className="w-full max-w-md mx-auto">
+        <div className="w-full flex items-center gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+          <span>{successMsg}</span>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="w-full max-w-md mx-auto rounded-3xl border border-white/10 bg-[#141318] p-4 shadow-2xl">
+    <div className="w-full max-w-md mx-auto rounded-3xl border border-[#5B8DEF]/40 bg-[#141318] p-4 shadow-2xl">
       {/* Top Camera Bar */}
       <div className="flex items-center justify-between mb-3 px-1">
         <div className="flex items-center gap-2">
@@ -559,7 +551,7 @@ export default function VlogRecorder({
                 onClick={() => setDuration(sec)}
                 className={`rounded-full px-4 py-1 text-xs font-semibold transition cursor-pointer ${
                   duration === sec
-                    ? "bg-violet-600 text-white shadow"
+                    ? "bg-[#5B8DEF] text-white shadow"
                     : "text-zinc-400 hover:text-white"
                 } disabled:opacity-50`}
               >
@@ -602,7 +594,7 @@ export default function VlogRecorder({
             value={caption}
             onChange={(e) => setCaption(e.target.value)}
             placeholder="Add a quick note (optional)..."
-            className="w-full rounded-xl border border-white/10 bg-[#1C1B22] px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 outline-none focus:border-violet-500"
+            className="w-full rounded-xl border border-white/10 bg-[#1C1B22] px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 outline-none focus:border-[#5B8DEF]"
           />
 
           <div className="flex items-center gap-3">
@@ -620,7 +612,7 @@ export default function VlogRecorder({
               type="button"
               disabled={uploading}
               onClick={handleUpload}
-              className="flex flex-2 items-center justify-center gap-2 rounded-xl bg-linear-to-r from-[#6366F1] via-[#7C3AED] to-[#8B5CF6] py-3 text-xs font-semibold text-white shadow-lg hover:brightness-110 transition cursor-pointer disabled:opacity-60"
+              className="flex flex-2 items-center justify-center gap-2 rounded-xl bg-[#5B8DEF] py-3 text-xs font-semibold text-white shadow-lg hover:brightness-110 transition cursor-pointer disabled:opacity-60"
             >
               {uploading ? (
                 <>
