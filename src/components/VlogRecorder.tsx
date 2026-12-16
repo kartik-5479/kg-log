@@ -84,8 +84,8 @@ export default function VlogRecorder({
         const stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: mode,
-            width: { ideal: 720 },
-            height: { ideal: 960 },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
             frameRate: { ideal: 30 },
           },
           audio: true,
@@ -211,10 +211,13 @@ export default function VlogRecorder({
 
   const getSafeMimeType = (): string => {
     if (typeof MediaRecorder === "undefined") return "";
+    // Prioritize hardware-accelerated H.264 for sharp mobile quality at low file sizes
     const candidates = [
+      "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+      "video/mp4",
+      "video/webm;codecs=h264,opus",
       "video/webm;codecs=vp8,opus",
       "video/webm",
-      "video/mp4",
     ];
     for (const type of candidates) {
       if (MediaRecorder.isTypeSupported(type)) {
@@ -248,9 +251,9 @@ export default function VlogRecorder({
 
     try {
       const mimeType = getSafeMimeType();
-      // ~850 kbps video + 64 kbps audio produces ~330-380 KB for a 3s clip
+      // ~1.15 Mbps H.264 video + 64 kbps audio produces ~380-450 KB for a crisp 3s clip
       const options: MediaRecorderOptions = {
-        videoBitsPerSecond: 850_000,
+        videoBitsPerSecond: 1_150_000,
         audioBitsPerSecond: 64_000,
       };
       if (mimeType) {
