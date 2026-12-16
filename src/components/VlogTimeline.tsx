@@ -12,8 +12,12 @@ import {
   Trash2,
   Calendar,
   Sparkles,
+  Bell,
+  BellRing,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+
+const REACTION_EMOJIS = ["❤️", "😂", "🔥", "🥺", "✨"] as const;
 
 interface VlogItem {
   id: string;
@@ -22,6 +26,7 @@ interface VlogItem {
   duration_sec: number;
   caption: string | null;
   recorded_at: string;
+  reactions?: Record<string, string>;
   signedUrl?: string;
 }
 
@@ -34,7 +39,7 @@ export default function VlogTimeline({
   refreshTrigger,
   currentUserEmail,
 }: VlogTimelineProps) {
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
   const [vlogs, setVlogs] = useState<VlogItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedDate, setSelectedDate] = useState<string>(() => {
@@ -45,24 +50,51 @@ export default function VlogTimeline({
     )}-${String(now.getDate()).padStart(2, "0")}`;
   });
 
-  // Story Recap Modal State
+  // Story Recap & Deletion State
   const [storyOpen, setStoryOpen] = useState(false);
   const [storyIndex, setStoryIndex] = useState(0);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const getSenderProfile = (email: string) => {
+  // Realtime Banner & Browser Notification State
+  const [liveAlert, setLiveAlert] = useState<string | null>(null);
+  const [notifPermission, setNotifPermission] = useState<
+    NotificationPermission | "unsupported"
+  >("default");
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      setNotifPermission("unsupported");
+    } else {
+      setNotifPermission(Notification.permission);
+    }
+  }, []);
+
+  const requestNotifications = async () => {
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    const perm = await Notification.requestPermission();
+    setNotifPermission(perm);
+    if (perm === "granted") {
+      new Notification("K&G Log Alerts Enabled", {
+        body: "You'll get notified when a new mini-vlog is posted!",
+        icon: "/logo.png",
+      });
+    }
+  };
+
+  const getSenderProfile = useCallback((email: string) => {
     const lower = email.toLowerCase();
     if (lower.includes("kartik")) {
       return {
+        key: "kartik",
         name: "Kartik",
         initial: "K",
-        badgeClass:
-          "bg-violet-500/20 border-violet-400/40 text-violet-300",
+        badgeClass: "bg-violet-500/20 border-violet-400/40 text-violet-300",
         dotClass: "bg-violet-400",
       };
     }
     if (lower.includes("gawan") || lower.startsWith("g")) {
       return {
+        key: "gawan",
         name: "Gawan",
         initial: "G",
         badgeClass: "bg-amber-500/20 border-amber-400/40 text-amber-300",
@@ -72,17 +104,22 @@ export default function VlogTimeline({
     const prefix = email.split("@")[0];
     const formatted = prefix.charAt(0).toUpperCase() + prefix.slice(1);
     return {
+      key: prefix.toLowerCase(),
       name: formatted,
       initial: formatted.charAt(0),
       badgeClass: "bg-sky-500/20 border-sky-400/40 text-sky-300",
       dotClass: "bg-sky-400",
     };
-  };
+  }, []);
+
+  const currentUserProfile = useMemo(
+    () => getSenderProfile(currentUserEmail),
+    [currentUserEmail, getSenderProfile]
+  );
 
   const fetchVlogsForDate = useCallback(async () => {
     setLoading(true);
 
-    // Build local day start/end ISO timestamps
     const [year, month, day] = selectedDate.split("-").map(Number);
     const startOfDay = new Date(year, month - 1, day, 0, 0, 0, 0);
     const endOfDay = new Date(year, month - 1, day, 23, 59, 59, 999);
@@ -107,6 +144,7 @@ export default function VlogTimeline({
           .createSignedUrl(item.video_path, 3600);
         return {
           ...item,
+          reactions: item.reactions || {},
           signedUrl: signed?.signedUrl,
         };
       })
@@ -119,6 +157,104 @@ export default function VlogTimeline({
   useEffect(() => {
     fetchVlogsForDate();
   }, [fetchVlogsForDate, refreshTrigger]);
+
+  // Subscribe to Realtime INSERT & UPDATE events on vlogs
+  useEffect(() => {
+    const channel = supabase
+      .channel("kg-vlogs-realtime")
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "vlogs" },
+        async (payload) => {
+          const newClip = payload.new as VlogItem;
+          const isFromPartner =
+            newClip.user_email.toLowerCase() !== currentUserEmail.toLowerCase();
+
+          if (isFromPartner) {
+            const partner = getSenderProfile(newClip.user_email);
+            const msg = `${partner.name} just posted a ${newClip.duration_sec}s clip!`;
+            setLiveAlert(msg);
+
+            if (
+              typeof window !== "undefined" &&
+              "Notification" in window &&
+              Notification.permission === "granted"
+            ) {
+              new Notification("K&G Log", {
+                body: newClip.caption ? `${msg} "${newClip.caption}"` : msg,
+                icon: "/logo.png",
+              });
+            }
+          }
+
+          // Check if clip belongs to currently viewed date and append with signed URL
+          const clipDate = new Date(newClip.recorded_at);
+          const clipDateStr = `${clipDate.getFullYear()}-${String(
+            clipDate.getMonth() + 1
+          ).padStart(2, "0")}-${String(clipDate.getDate()).padStart(2, "0")}`;
+
+          if (clipDateStr === selectedDate) {
+            const { data: signed } = await supabase.storage
+              .from("vlogs")
+              .createSignedUrl(newClip.video_path, 3600);
+
+            setVlogs((prev) => {
+              if (prev.some((v) => v.id === newClip.id)) return prev;
+              return [
+                ...prev,
+                {
+                  ...newClip,
+                  reactions: newClip.reactions || {},
+                  signedUrl: signed?.signedUrl,
+                },
+              ];
+            });
+          }
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "vlogs" },
+        (payload) => {
+          const updated = payload.new as VlogItem;
+          setVlogs((prev) =>
+            prev.map((item) =>
+              item.id === updated.id
+                ? { ...item, reactions: updated.reactions || {} }
+                : item
+            )
+          );
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [supabase, currentUserEmail, selectedDate, getSenderProfile]);
+
+  const handleToggleReaction = async (item: VlogItem, emoji: string) => {
+    const existingReactions = item.reactions || {};
+    const myKey = currentUserProfile.key;
+    const currentEmoji = existingReactions[myKey];
+
+    const nextReactions = { ...existingReactions };
+    if (currentEmoji === emoji) {
+      delete nextReactions[myKey];
+    } else {
+      nextReactions[myKey] = emoji;
+    }
+
+    // Optimistic UI update
+    setVlogs((prev) =>
+      prev.map((v) => (v.id === item.id ? { ...v, reactions: nextReactions } : v))
+    );
+
+    await supabase
+      .from("vlogs")
+      .update({ reactions: nextReactions })
+      .eq("id", item.id);
+  };
 
   const handleDelete = async (item: VlogItem) => {
     if (deletingId) return;
@@ -133,7 +269,6 @@ export default function VlogTimeline({
     }
   };
 
-  // Map 24 hours (0..23) -> clips recorded in that hour
   const hourlyMap = useMemo(() => {
     const map = new Map<number, VlogItem[]>();
     for (const clip of vlogs) {
@@ -183,7 +318,24 @@ export default function VlogTimeline({
 
   return (
     <div className="w-full max-w-md mx-auto space-y-6">
-      {/* Date Picker & Recap Trigger Bar */}
+      {/* Live Partner Post Toast Banner */}
+      {liveAlert && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-amber-400/40 bg-amber-500/15 px-4 py-3 text-xs text-amber-200 shadow-lg">
+          <div className="flex items-center gap-2">
+            <BellRing className="h-4 w-4 text-amber-300 shrink-0 animate-bounce" />
+            <span className="font-medium">{liveAlert}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLiveAlert(null)}
+            className="text-amber-300/70 hover:text-amber-200 cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Date Picker, Alert Bell & 24-Hour Grid */}
       <div className="rounded-3xl border border-white/10 bg-[#141318] p-4 shadow-xl space-y-4">
         <div className="flex items-center justify-between gap-2">
           <label className="flex items-center gap-2 rounded-xl border border-white/10 bg-[#1C1B22] px-3 py-2 text-xs text-zinc-200 cursor-pointer">
@@ -196,16 +348,30 @@ export default function VlogTimeline({
             />
           </label>
 
-          {vlogs.length > 0 && (
-            <button
-              type="button"
-              onClick={() => openStoryAt(0)}
-              className="flex items-center gap-1.5 rounded-xl bg-amber-400/15 border border-amber-400/30 px-3.5 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-400/25 transition cursor-pointer"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Play Day Recap ({vlogs.length})</span>
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {notifPermission === "default" && (
+              <button
+                type="button"
+                onClick={requestNotifications}
+                title="Enable browser alerts"
+                className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#1C1B22] px-2.5 py-2 text-xs text-zinc-300 hover:bg-white/10 transition cursor-pointer"
+              >
+                <Bell className="h-3.5 w-3.5 text-violet-400" />
+                <span className="hidden sm:inline">Alerts</span>
+              </button>
+            )}
+
+            {vlogs.length > 0 && (
+              <button
+                type="button"
+                onClick={() => openStoryAt(0)}
+                className="flex items-center gap-1.5 rounded-xl bg-amber-400/15 border border-amber-400/30 px-3.5 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-400/25 transition cursor-pointer"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Play Day Recap ({vlogs.length})</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* 24-Hour Logus Slot Grid */}
@@ -297,6 +463,8 @@ export default function VlogTimeline({
             const isOwner =
               item.user_email.toLowerCase() === currentUserEmail.toLowerCase();
             const chronologicalIdx = vlogs.findIndex((v) => v.id === item.id);
+            const reactions = item.reactions || {};
+            const myReaction = reactions[currentUserProfile.key];
 
             return (
               <article
@@ -364,10 +532,48 @@ export default function VlogTimeline({
 
                 {/* Caption */}
                 {item.caption && (
-                  <div className="px-4 py-3 text-xs text-zinc-200 border-t border-white/5">
+                  <div className="px-4 py-2.5 text-xs text-zinc-200 border-t border-white/5">
                     {item.caption}
                   </div>
                 )}
+
+                {/* Quick Emoji Reaction Bar */}
+                <div className="flex items-center justify-between px-4 py-2.5 border-t border-white/5 bg-[#111015]">
+                  <div className="flex items-center gap-1.5">
+                    {REACTION_EMOJIS.map((emoji) => {
+                      const isSelected = myReaction === emoji;
+                      return (
+                        <button
+                          key={emoji}
+                          type="button"
+                          onClick={() => handleToggleReaction(item, emoji)}
+                          className={`rounded-full px-2.5 py-1 text-sm transition cursor-pointer ${
+                            isSelected
+                              ? "bg-violet-500/25 border border-violet-400/50 scale-105"
+                              : "bg-white/5 border border-transparent hover:bg-white/10"
+                          }`}
+                        >
+                          {emoji}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Active Reactions Summary (K & G) */}
+                  <div className="flex items-center gap-1.5">
+                    {Object.entries(reactions).map(([personKey, emoji]) => (
+                      <span
+                        key={personKey}
+                        className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-[#1C1B22] px-2 py-0.5 text-[11px] text-zinc-300"
+                      >
+                        <span className="font-bold uppercase text-[9px] text-zinc-400">
+                          {personKey.charAt(0)}
+                        </span>
+                        <span>{emoji}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
               </article>
             );
           })}
@@ -378,7 +584,6 @@ export default function VlogTimeline({
       {storyOpen && vlogs[storyIndex] && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 backdrop-blur-md p-4">
           <div className="relative w-full max-w-sm overflow-hidden rounded-3xl border border-white/15 bg-[#121116] shadow-2xl">
-            {/* Segmented Story Progress Bar */}
             <div className="absolute top-3 left-3 right-3 z-20 flex gap-1">
               {vlogs.map((v, idx) => (
                 <div
@@ -394,7 +599,6 @@ export default function VlogTimeline({
               ))}
             </div>
 
-            {/* Story Top Info Overlay */}
             <div className="absolute top-6 left-3 right-3 z-20 flex items-center justify-between">
               {(() => {
                 const activeClip = vlogs[storyIndex];
@@ -426,7 +630,6 @@ export default function VlogTimeline({
               </button>
             </div>
 
-            {/* Story Video */}
             <div className="relative aspect-3/4 w-full bg-black">
               <video
                 key={vlogs[storyIndex].id}
@@ -437,7 +640,6 @@ export default function VlogTimeline({
                 className="h-full w-full object-cover"
               />
 
-              {/* Tap Left / Right Navigation Zones */}
               <button
                 type="button"
                 onClick={prevStory}
@@ -452,10 +654,9 @@ export default function VlogTimeline({
                 aria-label="Next clip"
                 className="absolute inset-y-16 right-0 w-1/3 flex items-center justify-end pr-2 text-white/40 hover:text-white cursor-pointer"
               >
-                <ChevronRight className="h-6 w-6" />
+                <ChevronRight className="h-6 w-6" />}
               </button>
 
-              {/* Caption Overlay */}
               {vlogs[storyIndex].caption && (
                 <div className="absolute bottom-4 left-4 right-4 rounded-2xl bg-black/60 px-4 py-2.5 text-center text-xs text-white backdrop-blur-md">
                   {vlogs[storyIndex].caption}
