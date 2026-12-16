@@ -548,14 +548,15 @@ export default function VlogTimeline({
                   {item.signedUrl ? (
                     <video
                       src={item.signedUrl}
+                      autoPlay
                       muted
                       loop
                       playsInline
-                      preload="metadata"
-                      onMouseEnter={(e) => e.currentTarget.play().catch(() => {})}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.pause();
-                        e.currentTarget.currentTime = 0;
+                      preload="auto"
+                      onLoadedMetadata={(e) => {
+                        if (e.currentTarget.currentTime === 0) {
+                          e.currentTarget.currentTime = 0.05;
+                        }
                       }}
                       className="h-full w-full object-cover"
                     />
@@ -565,8 +566,8 @@ export default function VlogTimeline({
                     </div>
                   )}
 
-                  {/* Subtle Dark Vignette for Crisp White Text Readability */}
-                  <div className="pointer-events-none absolute inset-0 bg-linear-to-b from-black/45 via-black/15 to-black/50" />
+                  {/* Light Vignette so Video Preview Stays Clear & Text Stays Readable */}
+                  <div className="pointer-events-none absolute inset-0 bg-linear-to-b from-black/35 via-transparent to-black/40" />
 
                   {/* Top-Left Sender Avatar + Name & Top-Right Delete */}
                   <div className="absolute top-3.5 left-3.5 right-3.5 flex items-center justify-between">
@@ -756,7 +757,10 @@ export default function VlogTimeline({
               )}
             </div>
 
-            <form onSubmit={handleAddComment} className="flex items-center gap-2 pt-1">
+            <form
+              onSubmit={handleAddComment}
+              className="flex items-center gap-2 pt-1"
+            >
               <input
                 type="text"
                 maxLength={140}
