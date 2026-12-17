@@ -11,34 +11,76 @@ function urlBase64ToUint8Array(base64String: string) {
   return outputArray;
 }
 
-export async function subscribeToWebPush(): Promise<boolean> {
+export type PushSubscribeResult =
+  | { ok: true }
+  | {
+      ok: false;
+      reason:
+        | "unsupported"
+        | "denied"
+        | "dismissed"
+        | "missing_vapid"
+        | "sw_or_push_error"
+        | "api_error";
+      detail?: string;
+    };
+
+export async function subscribeToWebPush(): Promise<PushSubscribeResult> {
   if (
     typeof window === "undefined" ||
     !("serviceWorker" in navigator) ||
-    !("PushManager" in window)
+    !("PushManager" in window) ||
+    !("Notification" in window)
   ) {
-    return false;
+    return { ok: false, reason: "unsupported" };
   }
 
   const permission = await Notification.requestPermission();
-  if (permission !== "granted") return false;
+  if (permission === "denied") {
+    return { ok: false, reason: "denied" };
+  }
+  if (permission !== "granted") {
+    return { ok: false, reason: "dismissed" };
+  }
 
-  const registration = await navigator.serviceWorker.register("/sw.js");
-  await navigator.serviceWorker.ready;
+  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
+  if (!publicKey) {
+    return { ok: false, reason: "missing_vapid" };
+  }
 
-  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
-  if (!publicKey) return false;
+  try {
+    const registration = await navigator.serviceWorker.register("/sw.js");
+    await navigator.serviceWorker.ready;
 
-  const subscription = await registration.pushManager.subscribe({
-    userVisibleOnly: true,
-    applicationServerKey: urlBase64ToUint8Array(publicKey),
-  });
+    const existing = await registration.pushManager.getSubscription();
+    const subscription =
+      existing ??
+      (await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey),
+      }));
 
-  const res = await fetch("/api/push/subscribe", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(subscription),
-  });
+    const res = await fetch("/api/push/subscribe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(subscription),
+    });
 
-  return res.ok;
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      return {
+        ok: false,
+        reason: "api_error",
+        detail: `HTTP ${res.status}${text ? `: ${text}` : ""}`,
+      };
+    }
+
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: "sw_or_push_error",
+      detail: err instanceof Error ? err.message : String(err),
+    };
+  }
 }

@@ -282,10 +282,10 @@ export default function VlogTimeline({
   const requestNotifications = async () => {
     if (typeof window === "undefined" || !("Notification" in window)) return;
 
-    const subscribed = await subscribeToWebPush();
+    const result = await subscribeToWebPush();
     setNotifPermission(Notification.permission);
 
-    if (subscribed) {
+    if (result.ok) {
       setLiveAlert("Hourly push alerts enabled for this device!");
       if (Notification.permission === "granted") {
         new Notification("K&G Log Alerts Active", {
@@ -293,13 +293,26 @@ export default function VlogTimeline({
           icon: "/logo.png",
         });
       }
-    } else if (Notification.permission === "denied") {
+      return;
+    }
+
+    if (result.reason === "unsupported") {
+      setLiveAlert(
+        "Push not supported here. On iPhone, Add to Home Screen in Safari first."
+      );
+    } else if (result.reason === "denied") {
       setLiveAlert(
         "Notifications are blocked. Enable them in your browser/phone settings."
       );
+    } else if (result.reason === "missing_vapid") {
+      setLiveAlert(
+        "Missing NEXT_PUBLIC_VAPID_PUBLIC_KEY in Vercel. Add it and redeploy."
+      );
+    } else if (result.reason === "dismissed") {
+      setLiveAlert("Permission prompt was dismissed. Tap the bell again to allow.");
     } else {
       setLiveAlert(
-        "Could not register push alerts. Check that notifications are allowed."
+        `Push setup failed${result.detail ? ` (${result.detail})` : ""}.`
       );
     }
   };
