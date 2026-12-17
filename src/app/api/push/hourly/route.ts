@@ -18,12 +18,11 @@ export async function GET(request: Request) {
   }
 
   webpush.setVapidDetails(
-    process.env.VAPID_SUBJECT || "mailto:admin@example.com",
+    process.env.VAPID_SUBJECT || "mailto:kartiknabha5479@gmail.com",
     process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY!,
     process.env.VAPID_PRIVATE_KEY!
   );
 
-  // Check current hour in IST (Asia/Kolkata)
   const now = new Date();
   const istHour = Number(
     new Intl.DateTimeFormat("en-US", {
@@ -33,9 +32,8 @@ export async function GET(request: Request) {
     }).format(now)
   );
 
-  // Only remind between 8 AM and 11 PM IST
   if (istHour < 8 || istHour > 23) {
-    return NextResponse.json({ skipped: true, reason: "Quiet hours" });
+    return NextResponse.json({ skipped: true, reason: "Quiet hours", istHour });
   }
 
   const supabase = createClient(
@@ -43,9 +41,8 @@ export async function GET(request: Request) {
     process.env.SUPABASE_SERVICE_ROLE_KEY!
   );
 
-  // Find who already posted in the last 55 minutes
   const oneHourAgo = new Date(now.getTime() - 55 * 60 * 1000).toISOString();
-  const { data: recentVlogs } = await supabase
+  const { data: recentVlogs, error: vlogsError } = await supabase
     .from("vlogs")
     .select("user_email")
     .gte("recorded_at", oneHourAgo);
@@ -54,7 +51,7 @@ export async function GET(request: Request) {
     (recentVlogs || []).map((v) => v.user_email.toLowerCase())
   );
 
-  const { data: subs } = await supabase
+  const { data: subs, error: subsError } = await supabase
     .from("push_subscriptions")
     .select("id, user_email, endpoint, subscription");
 
@@ -68,20 +65,39 @@ export async function GET(request: Request) {
   });
 
   let sent = 0;
+  let skippedRecent = 0;
+  const errors: { email: string; statusCode?: number; message: string }[] = [];
+
   for (const row of subs || []) {
-    if (postedEmails.has(row.user_email.toLowerCase())) continue;
+    if (postedEmails.has(row.user_email.toLowerCase())) {
+      skippedRecent += 1;
+      continue;
+    }
 
     try {
       await webpush.sendNotification(row.subscription, payload);
       sent += 1;
     } catch (err: unknown) {
-      const statusCode = (err as { statusCode?: number })?.statusCode;
-      // Clean up expired/unsubscribed device tokens
-      if (statusCode === 404 || statusCode === 410) {
+      const e = err as { statusCode?: number; message?: string; body?: string };
+      errors.push({
+        email: row.user_email,
+        statusCode: e?.statusCode,
+        message: e?.body || e?.message || String(err),
+      });
+      if (e?.statusCode === 404 || e?.statusCode === 410) {
         await supabase.from("push_subscriptions").delete().eq("id", row.id);
       }
     }
   }
 
-  return NextResponse.json({ ok: true, sent, istHour });
+  return NextResponse.json({
+    ok: true,
+    sent,
+    totalSubs: (subs || []).length,
+    skippedRecent,
+    istHour,
+    subsError: subsError?.message ?? null,
+    vlogsError: vlogsError?.message ?? null,
+    errors,
+  });
 }
