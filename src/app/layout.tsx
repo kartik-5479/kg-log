@@ -40,8 +40,15 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${jakarta.variable} ${fredoka.variable}`}>
-      <body className="font-sans antialiased bg-black text-white selection:bg-[#5B8DEF]/30 min-h-dvh">
+    <html
+      lang="en"
+      className={`${jakarta.variable} ${fredoka.variable}`}
+      suppressHydrationWarning
+    >
+      <body
+        suppressHydrationWarning
+        className="font-sans antialiased bg-black text-white selection:bg-[#5B8DEF]/30 min-h-dvh"
+      >
         {/* Logus Fluorescent Sky-Blue Viewport Frame */}
         <div
           aria-hidden="true"

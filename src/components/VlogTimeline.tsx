@@ -1,6 +1,12 @@
 "use client";
 
-import React, { useEffect, useState, useCallback, useMemo } from "react";
+import React, {
+  useEffect,
+  useState,
+  useCallback,
+  useMemo,
+  useRef,
+} from "react";
 import {
   Loader2,
   X,
@@ -44,22 +50,87 @@ interface VlogTimelineProps {
   onOpenCamera?: () => void;
 }
 
+interface CachedSignedUrl {
+  url: string;
+  expiresAt: number;
+}
+
+// Signed URLs expire in 3600s; refresh after 45 minutes to stay well ahead of expiry
+const SIGNED_URL_TTL_MS = 3600 * 1000;
+const SIGNED_URL_CACHE_WINDOW_MS = 45 * 60 * 1000;
+const signedUrlCache = new Map<string, CachedSignedUrl>();
+
+function toLocalDateKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(
+    2,
+    "0"
+  )}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function ViewportVlogVideo({ src }: { src: string }) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [shouldPreload, setShouldPreload] = useState(false);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      videoRef.current?.play().catch(() => {});
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setShouldPreload(true);
+            el.play().catch(() => {});
+          } else {
+            el.pause();
+          }
+        }
+      },
+      {
+        rootMargin: "120px 0px",
+        threshold: 0.15,
+      }
+    );
+
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+    };
+  }, [src]);
+
+  return (
+    <video
+      ref={videoRef}
+      src={src}
+      muted
+      loop
+      playsInline
+      preload={shouldPreload ? "auto" : "metadata"}
+      onLoadedMetadata={(e) => {
+        if (e.currentTarget.currentTime === 0) {
+          e.currentTarget.currentTime = 0.05;
+        }
+      }}
+      className="h-full w-full object-cover"
+    />
+  );
+}
+
 export default function VlogTimeline({
   refreshTrigger,
   currentUserEmail,
   onOpenCamera,
 }: VlogTimelineProps) {
   const supabase = useMemo(() => createClient(), []);
+
   const [vlogs, setVlogs] = useState<VlogItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [streakDays, setStreakDays] = useState(0);
 
-  const todayStr = useMemo(() => {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
-      2,
-      "0"
-    )}-${String(now.getDate()).padStart(2, "0")}`;
-  }, []);
+  const todayStr = useMemo(() => toLocalDateKey(new Date()), []);
 
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
 
@@ -79,33 +150,6 @@ export default function VlogTimeline({
   const [notifPermission, setNotifPermission] = useState<
     NotificationPermission | "unsupported"
   >("default");
-
-  useEffect(() => {
-    if (typeof window === "undefined" || !("Notification" in window)) {
-      setNotifPermission("unsupported");
-    } else {
-      setNotifPermission(Notification.permission);
-    }
-  }, []);
-
-  const requestNotifications = async () => {
-    if (typeof window === "undefined" || !("Notification" in window)) return;
-    if (Notification.permission === "granted") {
-      new Notification("K&G Log Alerts Active", {
-        body: "You're already set up to receive alerts when a new clip is posted!",
-        icon: "/logo.png",
-      });
-      return;
-    }
-    const perm = await Notification.requestPermission();
-    setNotifPermission(perm);
-    if (perm === "granted") {
-      new Notification("K&G Log Alerts Enabled", {
-        body: "You'll get notified when a new mini-vlog is posted!",
-        icon: "/logo.png",
-      });
-    }
-  };
 
   const getSenderProfile = useCallback((email: string) => {
     const lower = email.toLowerCase();
@@ -135,6 +179,124 @@ export default function VlogTimeline({
     };
   }, []);
 
+  const fetchStreak = useCallback(async () => {
+    const { data, error } = await supabase
+      .from("vlogs")
+      .select("recorded_at, user_email")
+      .order("recorded_at", { ascending: false });
+
+    if (error || !data || data.length === 0) {
+      setStreakDays(0);
+      return;
+    }
+
+    const dayActivity = new Map<string, { kartik: boolean; gawan: boolean }>();
+
+    for (const row of data as { recorded_at: string; user_email: string }[]) {
+      const parsed = new Date(row.recorded_at);
+      if (Number.isNaN(parsed.getTime())) continue;
+
+      const dateKey = toLocalDateKey(parsed);
+      const entry = dayActivity.get(dateKey) ?? {
+        kartik: false,
+        gawan: false,
+      };
+      const senderKey = getSenderProfile(row.user_email).key;
+
+      if (senderKey === "kartik") entry.kartik = true;
+      if (senderKey === "gawan") entry.gawan = true;
+
+      dayActivity.set(dateKey, entry);
+    }
+
+    const isMutualDay = (dateKey: string) => {
+      const entry = dayActivity.get(dateKey);
+      return Boolean(entry?.kartik && entry?.gawan);
+    };
+
+    const now = new Date();
+    const todayKey = toLocalDateKey(now);
+    const yesterdayDate = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - 1
+    );
+    const yesterdayKey = toLocalDateKey(yesterdayDate);
+
+    let anchorDate: Date | null = null;
+    if (isMutualDay(todayKey)) {
+      anchorDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    } else if (isMutualDay(yesterdayKey)) {
+      anchorDate = yesterdayDate;
+    }
+
+    if (!anchorDate) {
+      setStreakDays(0);
+      return;
+    }
+
+    let count = 0;
+    const cursor = new Date(anchorDate);
+    while (isMutualDay(toLocalDateKey(cursor))) {
+      count += 1;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+
+    setStreakDays(count);
+  }, [supabase, getSenderProfile]);
+
+  const getCachedOrCreateSignedUrl = useCallback(
+    async (videoPath: string): Promise<string | undefined> => {
+      const now = Date.now();
+      const cached = signedUrlCache.get(videoPath);
+      if (cached && cached.expiresAt > now) {
+        return cached.url;
+      }
+
+      const { data: signed } = await supabase.storage
+        .from("vlogs")
+        .createSignedUrl(videoPath, SIGNED_URL_TTL_MS / 1000);
+
+      if (signed?.signedUrl) {
+        signedUrlCache.set(videoPath, {
+          url: signed.signedUrl,
+          expiresAt: now + SIGNED_URL_CACHE_WINDOW_MS,
+        });
+        return signed.signedUrl;
+      }
+
+      return undefined;
+    },
+    [supabase]
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      setNotifPermission("unsupported");
+    } else {
+      setNotifPermission(Notification.permission);
+    }
+  }, []);
+
+  const requestNotifications = async () => {
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    if (Notification.permission === "granted") {
+      new Notification("K&G Log Alerts Active", {
+        body: "You're already set up to receive alerts when a new clip is posted!",
+        icon: "/logo.png",
+      });
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    setNotifPermission(perm);
+    if (perm === "granted") {
+      new Notification("K&G Log Alerts Enabled", {
+        body: "You'll get notified when a new mini-vlog is posted!",
+        icon: "/logo.png",
+      });
+    }
+  };
+
   const currentUserProfile = useMemo(
     () => getSenderProfile(currentUserEmail),
     [currentUserEmail, getSenderProfile]
@@ -162,25 +324,24 @@ export default function VlogTimeline({
 
     const withUrls = await Promise.all(
       data.map(async (item: VlogItem) => {
-        const { data: signed } = await supabase.storage
-          .from("vlogs")
-          .createSignedUrl(item.video_path, 3600);
+        const signedUrl = await getCachedOrCreateSignedUrl(item.video_path);
         return {
           ...item,
           reactions: item.reactions || {},
           comments: Array.isArray(item.comments) ? item.comments : [],
-          signedUrl: signed?.signedUrl,
+          signedUrl,
         };
       })
     );
 
     setVlogs(withUrls);
     setLoading(false);
-  }, [supabase, selectedDate]);
+  }, [supabase, selectedDate, getCachedOrCreateSignedUrl]);
 
   useEffect(() => {
     fetchVlogsForDate();
-  }, [fetchVlogsForDate, refreshTrigger]);
+    fetchStreak();
+  }, [fetchVlogsForDate, fetchStreak, refreshTrigger]);
 
   // Realtime INSERT & UPDATE listener
   useEffect(() => {
@@ -191,6 +352,8 @@ export default function VlogTimeline({
         { event: "INSERT", schema: "public", table: "vlogs" },
         async (payload) => {
           const newClip = payload.new as VlogItem;
+          fetchStreak();
+
           const isFromPartner =
             newClip.user_email.toLowerCase() !== currentUserEmail.toLowerCase();
 
@@ -211,15 +374,12 @@ export default function VlogTimeline({
             }
           }
 
-          const clipDate = new Date(newClip.recorded_at);
-          const clipDateStr = `${clipDate.getFullYear()}-${String(
-            clipDate.getMonth() + 1
-          ).padStart(2, "0")}-${String(clipDate.getDate()).padStart(2, "0")}`;
+          const clipDateStr = toLocalDateKey(new Date(newClip.recorded_at));
 
           if (clipDateStr === selectedDate) {
-            const { data: signed } = await supabase.storage
-              .from("vlogs")
-              .createSignedUrl(newClip.video_path, 3600);
+            const signedUrl = await getCachedOrCreateSignedUrl(
+              newClip.video_path
+            );
 
             setVlogs((prev) => {
               if (prev.some((v) => v.id === newClip.id)) return prev;
@@ -231,7 +391,7 @@ export default function VlogTimeline({
                   comments: Array.isArray(newClip.comments)
                     ? newClip.comments
                     : [],
-                  signedUrl: signed?.signedUrl,
+                  signedUrl,
                 },
               ];
             });
@@ -263,7 +423,14 @@ export default function VlogTimeline({
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [supabase, currentUserEmail, selectedDate, getSenderProfile]);
+  }, [
+    supabase,
+    currentUserEmail,
+    selectedDate,
+    getSenderProfile,
+    getCachedOrCreateSignedUrl,
+    fetchStreak,
+  ]);
 
   const handleToggleLike = async (e: React.MouseEvent, item: VlogItem) => {
     e.stopPropagation();
@@ -340,7 +507,9 @@ export default function VlogTimeline({
     try {
       await supabase.storage.from("vlogs").remove([item.video_path]);
       await supabase.from("vlogs").delete().eq("id", item.id);
+      signedUrlCache.delete(item.video_path);
       setVlogs((prev) => prev.filter((v) => v.id !== item.id));
+      fetchStreak();
     } finally {
       setDeletingId(null);
     }
@@ -460,19 +629,41 @@ export default function VlogTimeline({
         </div>
       )}
 
-      {/* Centered "Today ▾" Selector + Alert Bell */}
+      {/* Centered "Today ▾" Selector + Logo Streak Counter + Alert Bell */}
       <div className="relative flex items-center justify-center pt-1">
-        <label className="relative inline-flex items-center gap-1.5 border-b border-white/40 pb-0.5 text-base font-semibold text-white cursor-pointer hover:border-[#5B8DEF] transition">
-          <span>{formatDateHeader(selectedDate)}</span>
-          <ChevronDown className="h-3.5 w-3.5 text-zinc-300" />
-          <input
-            type="date"
-            value={selectedDate}
-            onChange={(e) => setSelectedDate(e.target.value)}
-            aria-label="Select date"
-            className="absolute inset-0 opacity-0 cursor-pointer scheme-dark"
-          />
-        </label>
+        <div className="flex items-center gap-2.5">
+          <label className="relative inline-flex items-center gap-1.5 border-b border-white/40 pb-0.5 text-base font-semibold text-white cursor-pointer hover:border-[#5B8DEF] transition">
+            <span>{formatDateHeader(selectedDate)}</span>
+            <ChevronDown className="h-3.5 w-3.5 text-zinc-300" />
+            <input
+              type="date"
+              value={selectedDate}
+              onChange={(e) => setSelectedDate(e.target.value)}
+              aria-label="Select date"
+              className="absolute inset-0 opacity-0 cursor-pointer scheme-dark"
+            />
+          </label>
+
+          {/* Logo-Styled Mutual Streak Counter Pill */}
+          <div
+            title={`${streakDays}-day mutual streak (both Kartik & Gawan posted)`}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-bold transition ${
+              streakDays > 0
+                ? "border-[#FFF2B2]/45 bg-[#FFF2B2]/12 text-[#FFF2B2] shadow-[0_0_12px_rgba(255,242,178,0.14)]"
+                : "border-white/10 bg-[#1A1A1E] text-zinc-400"
+            }`}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/logo.png"
+              alt="Mutual Streak"
+              className="h-4 w-4 rounded-full object-cover"
+            />
+            <span>
+              {streakDays} {streakDays === 1 ? "day" : "days"}
+            </span>
+          </div>
+        </div>
 
         {notifPermission !== "unsupported" && (
           <button
@@ -583,20 +774,7 @@ export default function VlogTimeline({
                   className="group relative aspect-16/10 w-full overflow-hidden rounded-[26px] border border-white/15 bg-[#141417] shadow-2xl cursor-pointer transition hover:border-[#5B8DEF]/60"
                 >
                   {item.signedUrl ? (
-                    <video
-                      src={item.signedUrl}
-                      autoPlay
-                      muted
-                      loop
-                      playsInline
-                      preload="auto"
-                      onLoadedMetadata={(e) => {
-                        if (e.currentTarget.currentTime === 0) {
-                          e.currentTarget.currentTime = 0.05;
-                        }
-                      }}
-                      className="h-full w-full object-cover"
-                    />
+                    <ViewportVlogVideo src={item.signedUrl} />
                   ) : (
                     <div className="flex h-full items-center justify-center text-xs text-zinc-500">
                       Video unavailable

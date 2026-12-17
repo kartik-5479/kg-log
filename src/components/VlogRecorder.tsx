@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef, useEffect, useCallback } from "react";
+import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import {
   RefreshCw,
   UploadCloud,
@@ -9,6 +9,8 @@ import {
   CheckCircle2,
   AlertCircle,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 
@@ -20,18 +22,30 @@ interface FocusPoint {
   key: number;
 }
 
+interface ZoomRange {
+  min: number;
+  max: number;
+  step: number;
+}
+
 interface VlogRecorderProps {
   userEmail: string;
   openSignal?: number;
   onUploadSuccess?: () => void;
 }
 
+const DEFAULT_ZOOM_RANGE: ZoomRange = {
+  min: 1,
+  max: 3,
+  step: 0.5,
+};
+
 export default function VlogRecorder({
   userEmail,
   openSignal,
   onUploadSuccess,
 }: VlogRecorderProps) {
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
 
   const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -49,6 +63,11 @@ export default function VlogRecorder({
   const [isRecording, setIsRecording] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [focusPoint, setFocusPoint] = useState<FocusPoint | null>(null);
+
+  // Zoom State
+  const [zoom, setZoom] = useState(1);
+  const [zoomRange, setZoomRange] = useState<ZoomRange>(DEFAULT_ZOOM_RANGE);
+  const [hardwareZoomSupported, setHardwareZoomSupported] = useState(false);
 
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
   const [recordedUrl, setRecordedUrl] = useState<string | null>(null);
@@ -81,12 +100,15 @@ export default function VlogRecorder({
     }
     setCameraReady(false);
     setFocusPoint(null);
+    setZoom(1);
+    setHardwareZoomSupported(false);
   }, []);
 
   const startCamera = useCallback(
     async (mode: "user" | "environment") => {
       setErrorMsg(null);
       setCameraReady(false);
+      setZoom(1);
       stopCameraStream();
 
       try {
@@ -102,20 +124,44 @@ export default function VlogRecorder({
 
         streamRef.current = stream;
 
-        // Enable continuous autofocus initially if supported by mobile hardware
         const videoTrack = stream.getVideoTracks()[0];
-        if (videoTrack && typeof videoTrack.getCapabilities === "function") {
-          const caps = videoTrack.getCapabilities() as MediaTrackCapabilities & {
-            focusMode?: string[];
-          };
-          if (caps.focusMode?.includes("continuous")) {
-            await videoTrack
-              .applyConstraints({
-                advanced: [
-                  { focusMode: "continuous" } as MediaTrackConstraintSet,
-                ],
-              })
-              .catch(() => {});
+        if (videoTrack) {
+          if (typeof videoTrack.getCapabilities === "function") {
+            const caps = videoTrack.getCapabilities() as MediaTrackCapabilities & {
+              focusMode?: string[];
+              zoom?: { min?: number; max?: number; step?: number };
+            };
+
+            if (caps.focusMode?.includes("continuous")) {
+              await videoTrack
+                .applyConstraints({
+                  advanced: [
+                    { focusMode: "continuous" } as MediaTrackConstraintSet,
+                  ],
+                })
+                .catch(() => {});
+            }
+
+            if (
+              caps.zoom &&
+              typeof caps.zoom.min === "number" &&
+              typeof caps.zoom.max === "number" &&
+              caps.zoom.max > caps.zoom.min
+            ) {
+              const minZ = Math.max(1, caps.zoom.min);
+              const maxZ = Math.min(4, caps.zoom.max);
+              const stepZ =
+                typeof caps.zoom.step === "number" && caps.zoom.step > 0
+                  ? Math.max(0.25, caps.zoom.step)
+                  : 0.5;
+              setZoomRange({ min: minZ, max: maxZ, step: stepZ });
+              setZoom(minZ);
+              setHardwareZoomSupported(true);
+            } else {
+              setZoomRange(DEFAULT_ZOOM_RANGE);
+              setZoom(1);
+              setHardwareZoomSupported(false);
+            }
           }
         }
 
@@ -132,6 +178,36 @@ export default function VlogRecorder({
     },
     [stopCameraStream]
   );
+
+  const applyZoomLevel = async (targetZoom: number) => {
+    const clamped = Number(
+      Math.max(zoomRange.min, Math.min(zoomRange.max, targetZoom)).toFixed(2)
+    );
+    setZoom(clamped);
+
+    const videoTrack = streamRef.current?.getVideoTracks()[0];
+    if (
+      hardwareZoomSupported &&
+      videoTrack &&
+      typeof videoTrack.applyConstraints === "function"
+    ) {
+      await videoTrack
+        .applyConstraints({
+          advanced: [{ zoom: clamped } as MediaTrackConstraintSet],
+        })
+        .catch(() => {});
+    }
+  };
+
+  const handleZoomIn = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    applyZoomLevel(zoom + 0.5);
+  };
+
+  const handleZoomOut = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    applyZoomLevel(zoom - 0.5);
+  };
 
   useEffect(() => {
     if (isCameraOpen && !recordedBlob) {
@@ -170,7 +246,6 @@ export default function VlogRecorder({
     const relX = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     const relY = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
 
-    // Show animated focus reticle at tapped spot
     setFocusPoint({
       x: relX * 100,
       y: relY * 100,
@@ -182,7 +257,6 @@ export default function VlogRecorder({
       setFocusPoint(null);
     }, 1200);
 
-    // Trigger native hardware focus on mobile camera track
     const videoTrack = streamRef.current.getVideoTracks()[0];
     if (!videoTrack || typeof videoTrack.applyConstraints !== "function") return;
 
@@ -216,13 +290,12 @@ export default function VlogRecorder({
         advanced: advancedConstraints as MediaTrackConstraintSet[],
       });
     } catch {
-      // Front-facing or desktop cameras without pointsOfInterest still show the reticle
+      // Some front-facing or desktop cameras ignore pointsOfInterest; reticle still gives clean feedback
     }
   };
 
   const getSafeMimeType = (): string => {
     if (typeof MediaRecorder === "undefined") return "";
-    // Prioritize hardware-accelerated H.264 for sharp mobile quality at low file sizes
     const candidates = [
       "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
       "video/mp4",
@@ -262,7 +335,6 @@ export default function VlogRecorder({
 
     try {
       const mimeType = getSafeMimeType();
-      // ~1.15 Mbps H.264 video + 64 kbps audio produces ~380-450 KB for a crisp 3s clip
       const options: MediaRecorderOptions = {
         videoBitsPerSecond: 1_150_000,
         audioBitsPerSecond: 64_000,
@@ -401,6 +473,10 @@ export default function VlogRecorder({
   const progressPercent = Math.min(100, (elapsedMs / (duration * 1000)) * 100);
   const fileSizeKb = recordedBlob ? Math.round(recordedBlob.size / 1024) : 0;
 
+  // Apply CSS scale when hardware zoom isn't available on the current camera track
+  const visualScale = !hardwareZoomSupported && !recordedUrl ? zoom : 1;
+  const mirrorClass = facingMode === "user" ? "scale-x-[-1]" : "";
+
   if (!isCameraOpen) {
     if (!successMsg) return null;
     return (
@@ -467,7 +543,7 @@ export default function VlogRecorder({
         </div>
       )}
 
-      {/* 3:4 Vertical Viewport with Tap-to-Focus */}
+      {/* 3:4 Vertical Viewport with Tap-to-Focus & Zoom Controls */}
       <div
         onClick={handleTapToFocus}
         className="relative aspect-3/4 w-full overflow-hidden rounded-2xl bg-black border border-white/10 select-none"
@@ -485,9 +561,10 @@ export default function VlogRecorder({
               if (vid.paused) vid.play();
               else vid.pause();
             }}
-            className={`h-full w-full object-cover cursor-pointer ${
-              facingMode === "user" ? "-scale-x-100" : ""
-            }`}
+            style={{
+              transform: `${facingMode === "user" ? "scaleX(-1)" : ""}`,
+            }}
+            className="h-full w-full object-cover cursor-pointer"
           />
         ) : (
           <video
@@ -495,9 +572,12 @@ export default function VlogRecorder({
             autoPlay
             muted
             playsInline
-            className={`h-full w-full object-cover cursor-crosshair ${
-              facingMode === "user" ? "-scale-x-100" : ""
-            }`}
+            style={{
+              transform: `${
+                facingMode === "user" ? "scaleX(-1) " : ""
+              }scale(${visualScale})`,
+            }}
+            className={`h-full w-full object-cover cursor-crosshair transition-transform duration-150 ${mirrorClass}`}
           />
         )}
 
@@ -529,6 +609,61 @@ export default function VlogRecorder({
               style={{ width: `${progressPercent}%` }}
               className="h-full bg-amber-400 transition-all duration-75"
             />
+          </div>
+        )}
+
+        {/* Zoom Presets (1x, 2x, 3x) + Fine Step Controls on Live Camera */}
+        {!recordedUrl && cameraReady && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute bottom-3 left-1/2 z-10 -translate-x-1/2 flex items-center gap-1 rounded-full border border-white/15 bg-black/70 px-2 py-1 backdrop-blur-md shadow-lg"
+          >
+            <button
+              type="button"
+              onClick={handleZoomOut}
+              disabled={zoom <= zoomRange.min}
+              aria-label="Zoom out"
+              title="Zoom out"
+              className="flex h-6 w-6 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 disabled:opacity-35 transition cursor-pointer"
+            >
+              <ZoomOut className="h-3 w-3" />
+            </button>
+
+            {([1, 2, 3] as const)
+              .filter(
+                (preset) => preset >= zoomRange.min && preset <= zoomRange.max
+              )
+              .map((preset) => {
+                const isActive = Math.abs(zoom - preset) < 0.15;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      applyZoomLevel(preset);
+                    }}
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-bold transition cursor-pointer ${
+                      isActive
+                        ? "bg-[#FFF2B2] text-zinc-950 shadow-xs"
+                        : "text-zinc-200 hover:bg-white/10"
+                    }`}
+                  >
+                    {preset}x
+                  </button>
+                );
+              })}
+
+            <button
+              type="button"
+              onClick={handleZoomIn}
+              disabled={zoom >= zoomRange.max}
+              aria-label="Zoom in"
+              title="Zoom in"
+              className="flex h-6 w-6 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 disabled:opacity-35 transition cursor-pointer"
+            >
+              <ZoomIn className="h-3 w-3" />
+            </button>
           </div>
         )}
 
