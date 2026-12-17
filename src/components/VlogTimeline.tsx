@@ -24,6 +24,7 @@ import {
   Download,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { subscribeToWebPush } from "@/lib/pushClient";
 
 export interface VlogComment {
   id: string;
@@ -280,20 +281,26 @@ export default function VlogTimeline({
 
   const requestNotifications = async () => {
     if (typeof window === "undefined" || !("Notification" in window)) return;
-    if (Notification.permission === "granted") {
-      new Notification("K&G Log Alerts Active", {
-        body: "You're already set up to receive alerts when a new clip is posted!",
-        icon: "/logo.png",
-      });
-      return;
-    }
-    const perm = await Notification.requestPermission();
-    setNotifPermission(perm);
-    if (perm === "granted") {
-      new Notification("K&G Log Alerts Enabled", {
-        body: "You'll get notified when a new mini-vlog is posted!",
-        icon: "/logo.png",
-      });
+
+    const subscribed = await subscribeToWebPush();
+    setNotifPermission(Notification.permission);
+
+    if (subscribed) {
+      setLiveAlert("Hourly push alerts enabled for this device!");
+      if (Notification.permission === "granted") {
+        new Notification("K&G Log Alerts Active", {
+          body: "You'll receive hourly reminders even when the app is closed!",
+          icon: "/logo.png",
+        });
+      }
+    } else if (Notification.permission === "denied") {
+      setLiveAlert(
+        "Notifications are blocked. Enable them in your browser/phone settings."
+      );
+    } else {
+      setLiveAlert(
+        "Could not register push alerts. Check that notifications are allowed."
+      );
     }
   };
 
