@@ -1,6 +1,15 @@
 import { NextResponse } from "next/server";
-import webpush from "web-push";
+import { createRequire } from "module";
 import { createClient } from "@supabase/supabase-js";
+
+const require = createRequire(import.meta.url);
+const webpush = require("web-push") as {
+  setVapidDetails: (subject: string, publicKey: string, privateKey: string) => void;
+  sendNotification: (
+    subscription: unknown,
+    payload: string
+  ) => Promise<unknown>;
+};
 
 export async function GET(request: Request) {
   const authHeader = request.headers.get("authorization");
